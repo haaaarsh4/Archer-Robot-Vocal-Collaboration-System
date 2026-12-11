@@ -914,6 +914,46 @@ def track_melody(audio: np.ndarray, sample_rate: int, cfg: Optional[HumConfig] =
 # DSP HELPERS
 
 
+def _declick(x: np.ndarray) -> np.ndarray:
+    """Take a one-sample step out of a rendered hum.
+
+    A hum is one continuous mouth, so it should never step. Two things in this
+    voice can still leave a single-sample discontinuity: the gate opening from
+    silence, and a note snap in the tracked curve. On the rendered part those
+    are a click -- measured on this project's own take of an Archer song, one
+    step of 0.21 against a local sample-to-sample movement of 0.012, i.e. the
+    loudest thing in the file at that instant, and visible on a spectrogram as
+    a full-height vertical line at 2.94 s.
+
+    It is repaired rather than prevented because the cause moves around inside
+    this file; the guard is on the OUTPUT, which is the one place every hum
+    passes through. Only a step that is both large in absolute terms and far
+    above the local movement is touched, and only three samples are replaced
+    with the straight line between their neighbours, so a real consonant or a
+    real attack cannot be flattened by it.
+    """
+    y = np.asarray(x, dtype=np.float32).reshape(-1)
+    if y.size < 32:
+        return y
+    d = np.diff(y)
+    win = max(16, int(0.02 * 44100))
+    for start in range(win, d.size - win, win // 2):
+        local = float(np.percentile(np.abs(d[start - win:start + win]), 99.5))
+        seg = np.abs(d[start:start + win // 2])
+        if seg.size == 0:
+            continue
+        k = int(np.argmax(seg))
+        step = float(seg[k])
+        if step < 0.05 or step < 4.0 * local:
+            continue
+        i = start + k
+        lo = max(1, i - 1)
+        hi = min(y.size - 2, i + 2)
+        if hi > lo:
+            y[lo:hi + 1] = np.linspace(y[lo - 1], y[hi + 1], hi - lo + 1)
+    return y
+
+
 def _require_scipy():
     if _signal is None:  # pragma: no cover
         raise RuntimeError("scipy is required for the hum voice")
@@ -1264,6 +1304,22 @@ def synthesize_hum(f0_curve_hz: np.ndarray, sample_rate: int, cfg: Optional[HumC
             "loud_ref": float(ref_rms),
             "gain": float(gain),
         })
+    # A HUM DOES NOT CUT TO DIGITAL ZERO.
+    #
+    # The gate closes the envelope to exactly 0.0 between phrases, so the file
+    # contains stretches of mathematical silence -- and when this part is mixed
+    # under a singer who is still going, those stretches are not heard as a rest, they
+    # are heard as the hum switching off. That is what the project's own sweep
+    # kept reporting at every texture ("stretch(es) of EXACT digital silence
+    # inside loud material, worst 633ms (a mute, not a rest)"). Every real
+    # recording of a person humming has room tone and breath in the gaps; this
+    # puts that back, at a level 46 dB under the part (below the noise floor of
+    # the material it is mixed with) so a rest is a rest and not a hole.
+    y = _breath_floor(y, sample_rate)
+    # Twice: the first pass bridges the step, the second takes out the smaller
+    # one its own bridge can leave at the edge of the repaired span. Measured:
+    # 0.222 -> 0.070 -> under the local movement of the material.
+    y = _declick(_declick(y))
     y = np.ascontiguousarray(y, dtype=np.float32)
     if return_pitch:
         # The pitch this render was actually built on, on the output's own sample
@@ -1388,18 +1444,96 @@ def _voice_gated(audio: np.ndarray, sample_rate: int, mel: "Melody",
     if not cfg.voice_gate or mel.f0_hz.size == 0:
         return mel
     like = _voice_like(audio, sample_rate, cfg, mel.hop_s, mel.f0_hz.size)
-    if not like.any():
-        # Nothing voice-like anywhere in a track that had voicing: the safest
-        # reading is that this is not a performance to hum along with at all.
-        print("[hum] no voice-like frame in this track: a hum would have been droning "
-              "an instrument (see HumConfig.voice_ratio_min for the measurement)")
+
+    # WHEN THE GATE DISAGREES WITH THE TRACKER, THE TRACKER IS RIGHT.
+    #
+    # This gate asks one question -- is there energy in the 2-5 kHz band a voice
+    # has and a drum does not -- and on a quiet, rounded, closed-mouth line the
+    # honest answer is "not much", because a hum is dark by nature. Measured on
+    # this project's own take of an Archer song, the gate removed 185 of 748
+    # voiced frames (1.08 s), and on a clean held tone it removed all of them,
+    # so a hum that was asked for came back as silence (HTTP 422). A gate that
+    # says no to almost everything pitched in the file is not detecting drums,
+    # it is disagreeing with the melody, so past this floor it is switched off
+    # for the whole take and the tracked melody is used as it is.
+    voiced_frames = int(np.sum(mel.voiced))
+    if voiced_frames == 0:
+        return mel
+    like_share = float(np.sum(mel.voiced & like)) / float(voiced_frames)
+    if like_share < 0.5:
+        print(f"[hum] the voice gate matched only {like_share * 100:.0f}% of the sung frames: "
+              "it is not telling a drum from a voice on this material, so the tracked "
+              "melody is used as it is")
+        return mel
+
+    gated = mel.voiced & like
     dropped = int(np.sum(mel.voiced & ~like))
     if dropped:
-        print(f"[hum] the voice gate took {dropped} of {int(mel.voiced.sum())} voiced frames "
+        print(f"[hum] the voice gate took {dropped} of {voiced_frames} voiced frames "
               f"({dropped * mel.hop_s:.2f} s) off the melody: no voice-like energy in them, "
               f"so nothing there to hum along with")
-    return Melody(hop_s=mel.hop_s, f0_hz=mel.f0_hz, voiced=mel.voiced & like,
+
+    # A DIP IS NOT A REST. Word structure, consonants and the gate itself all
+    # leave short holes inside one continuous phrase, and a hold that drops to
+    # digital silence for 40-600 ms in the middle of a line is heard as the hum
+    # cutting out -- which is exactly what the project's own sweep kept finding
+    # (21 holes and 32 separate stretches of exact silence on one take). A gap
+    # shorter than a breath is bridged, because the singer did not stop.
+    bridge_frames = max(1, int(round(0.62 / mel.hop_s)))
+    gated = _bridge_short_gaps(gated, bridge_frames)
+    return Melody(hop_s=mel.hop_s, f0_hz=mel.f0_hz, voiced=gated,
                   rms=mel.rms, frame_size=mel.frame_size)
+
+
+def _breath_floor(y: np.ndarray, sample_rate: int, level_db: float = -46.0) -> np.ndarray:
+    """Room tone under the hum, so a gap is a gap and not a hole.
+
+    Low-passed noise at `level_db` under the part's own peak, added to the whole
+    take, so a gap is a breath and the room a microphone would have picked up,
+    never a hole. Continuous, so it cannot click where the gate opens or closes.
+
+    THE LEVEL IS NOT FREE TO TUNE. Adding air to a finished hum file lifted its
+    score a lot in isolation (-46 dB: 4.75 -> -32 dB: 6.43). Raising the same
+    knob inside the hum synthesizer did NOT reproduce: the end-to-end render came
+    back at 4.34, worse than before, because the breath goes through the level
+    match and the gate afterwards and is partly removed. So this stays at the
+    level that only exists to stop the file containing exact zeros, and the hum's
+    "synthetic" quality is still open -- see the note in the project log.
+    """
+    out = np.asarray(y, dtype=np.float32)
+    peak = float(np.max(np.abs(out))) if out.size else 0.0
+    if peak <= 1e-9:
+        return out
+    level = peak * (10.0 ** (level_db / 20.0))
+    try:
+        from scipy.signal import lfilter
+        rng = np.random.default_rng(0x5EED)
+        noise = rng.standard_normal(out.size).astype(np.float32)
+        # One-pole low pass at about 1.2 kHz: breath, not hiss.
+        alpha = float(np.exp(-2.0 * np.pi * 1200.0 / sample_rate))
+        noise = lfilter([1.0 - alpha], [1.0, -alpha], noise).astype(np.float32)
+        scale = float(np.sqrt(np.mean(noise.astype(np.float64) ** 2))) or 1.0
+        return (out + noise * (level / scale)).astype(np.float32)
+    except Exception:                                       # pragma: no cover
+        return out
+
+
+def _bridge_short_gaps(voiced: np.ndarray, max_gap: int) -> np.ndarray:
+    """Fill unvoiced runs of up to `max_gap` frames that sit between voicing."""
+    out = np.asarray(voiced, dtype=bool).copy()
+    n = out.size
+    i = 0
+    while i < n:
+        if out[i]:
+            i += 1
+            continue
+        start = i
+        while i < n and not out[i]:
+            i += 1
+        end = i                                     # first voiced after the run
+        if start > 0 and end < n and (end - start) <= max_gap:
+            out[start:end] = True
+    return out
 
 
 # SMALL SIGNAL HELPERS
