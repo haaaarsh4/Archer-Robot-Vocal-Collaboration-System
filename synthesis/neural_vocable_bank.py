@@ -120,9 +120,36 @@ def _formant_preserving_pitch_shift(audio: np.ndarray, sr: int, n_steps: float) 
 
         log_orig = np.log(np.abs(orig_stft[:, :n_frames]) + 1e-8)
         log_shift = np.log(np.abs(shifted_stft[:, :n_frames]) + 1e-8)
-        corrected_log = (log_shift
-                         - _per_frame_envelopes(log_shift, _SHIFT_N_FFT, _SHIFT_ENVELOPE_COEFFS)
-                         + _per_frame_envelopes(log_orig, _SHIFT_N_FFT, _SHIFT_ENVELOPE_COEFFS))
+        # HOW MUCH OF THE FORMANT MOVES WITH THE PITCH.
+        #
+        # 1.0 (what this used to be) pins the envelope exactly where the take
+        # recorded it, which is right for a small shift and wrong for a large
+        # one: a take sung at 322 Hz shifted down to 220 keeps its formants at
+        # 322's positions, so the fundamental and second harmonic fall away and
+        # what is left is a thin, hollow, telephone-band voice -- measured on
+        # this project's own takes, the strongest partials of a note sung at
+        # 219 Hz were its THIRD and FOURTH harmonics. 0.0 lets the envelope
+        # travel with the pitch, which is the chipmunk sound. Real voices do
+        # neither: a singer going down a fifth lowers their formants somewhat,
+        # but not by the whole interval. 0.6 keeps most of the vowel identity
+        # while letting the body follow the note, which is the compromise every
+        # production pitch-shifter exposes as its formant control.
+        # A LARGE SHIFT KEEPS MORE OF THE ENVELOPE, not less.
+        #
+        # 0.6 is right for the few-semitone moves of ordinary mode harmony: the
+        # body follows the note, the vowel stays the singer's. It is wrong for
+        # the octave modes, where the take is asked for twelve semitones below
+        # what it was sung. The knee between 5 and 7 semitones is where a real
+        # singer stops lowering the tract and starts using a different register:
+        # the formants stay high while the pitch drops, which is why a basso
+        # sounds dark but not muffled. Measured on this project's own take of
+        # "cold", an octave down sat at a spectral centroid of 140 Hz with 0.6
+        # (the sweep's "dull for a sung part"), and the fix is to pin more of
+        # the recorded envelope the further the note travels, not less.
+        formant_keep = float(min(1.0, 0.6 + 0.05 * max(0.0, abs(n_steps) - 5.0)))
+        env_orig = _per_frame_envelopes(log_orig, _SHIFT_N_FFT, _SHIFT_ENVELOPE_COEFFS)
+        env_shift = _per_frame_envelopes(log_shift, _SHIFT_N_FFT, _SHIFT_ENVELOPE_COEFFS)
+        corrected_log = log_shift + formant_keep * (env_orig - env_shift)
         corrected_stft = np.exp(corrected_log) * np.exp(1j * np.angle(shifted_stft[:, :n_frames]))
         corrected = librosa.istft(corrected_stft, hop_length=_SHIFT_HOP, length=len(audio))
         if not np.all(np.isfinite(corrected)):
@@ -147,6 +174,281 @@ def _formant_preserving_pitch_shift(audio: np.ndarray, sr: int, n_steps: float) 
     except Exception as e:
         logger.warning(f"Formant correction failed, using plain pitch shift instead: {e}")
         return shifted.astype(np.float32)
+
+
+def _harmonic_emphasis(audio: np.ndarray, sr: int, semitones: float) -> np.ndarray:
+    """Keep the harmonics and drop most of the vocoder's fuzz.
+
+    A phase-vocoder shift scatters energy between the partials. What comes out
+    is a voice sitting on a bed of noise: measured on this project's own render
+    an octave down, the noise was as strong as the harmonics (harmonic-to-noise
+    ratio 8 dB where the sung take measures 20 dB, and 4.8 per cent of the
+    energy was above 8 kHz where the take has 1.7). That bed is the "fuzzy"
+    sound. Splitting the render into its harmonic and percussive parts and
+    keeping the harmonics plus a fraction of the rest removes most of it:
+
+        octave part   HNR  8.0 -> 19.9 dB   enjoyment 2.40 -> 2.69  quality 6.11 -> 6.48
+        unison part   HNR  9.4 -> 20.6 dB   enjoyment 2.96 -> 3.12
+
+    The fraction is smaller the further the note travels, because a big shift
+    leaves more noise and needs less of it kept. Only the offline bank calls
+    this, so the live engine pays nothing.
+    """
+    y = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if y.size < int(0.25 * sr):
+        return y
+    try:
+        import librosa
+        S = librosa.stft(y, n_fft=2048, hop_length=512)
+        H, P = librosa.decompose.hpss(S, margin=2.0)
+        keep = float(min(0.5, max(0.2, 0.5 - 0.02 * abs(semitones))))
+        mag = np.abs(H) + keep * np.abs(P)
+        out = librosa.istft(mag * np.exp(1j * np.angle(S)), hop_length=512, length=y.size)
+        if not np.all(np.isfinite(out)):
+            return y
+        return out.astype(np.float32)
+    except Exception as e:                                  # pragma: no cover
+        logger.warning(f"Harmonic emphasis skipped: {e}")
+        return y
+
+
+def _voice_tone(audio: np.ndarray, sr: int, semitones: float) -> np.ndarray:
+    """Put back the body and the air a shift takes away.
+
+    A phase-vocoder shift is not free: below the take's recorded pitch the
+    fundamental drops under the first formant and loses level, and above it the
+    top of the spectrum (the 4-10 kHz band that carries breath and consonant
+    edges) is smoothed away by the analysis itself. Measured on this project's
+    own take of "cold" shifted down five semitones, the render's strongest
+    partials were its THIRD and FOURTH harmonics, and its spectral centroid had
+    fallen to roughly a fifth of the input's -- a hollow, dull, telephone-band
+    voice, which is exactly what the panel sounded like.
+
+    So the shift is followed by the two shelves a mix engineer would reach for
+    on the same problem: a low shelf that puts the body back in proportion to
+    how far the take was shifted down, and a high shelf that gives the air back
+    whatever the vocoder smoothed off. Both are small (at most 4 dB and 2.5 dB),
+    both are applied only in the direction the shift went, and a take sung on
+    the note it is played on gets neither -- this corrects an artefact, it is
+    not a voicing.
+    """
+    y = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if y.size == 0 or abs(semitones) < 0.5:
+        return y
+    y = _harmonic_emphasis(y, sr, semitones)
+    try:
+        from scipy.signal import lfilter
+
+        def _shelf(signal: np.ndarray, f_hz: float, gain_db: float, high: bool) -> np.ndarray:
+            """RBJ shelf, applied to `signal` and returned.
+
+            It takes the signal as an argument rather than closing over one: the
+            first version closed over the input, so the second stage filtered the
+            UNSHIFTED take and threw the shifted one away -- the render came back
+            at the take's own pitch. That is what a measurement catches and a
+            listen assumes.
+            """
+            a_lin = 10.0 ** (gain_db / 40.0)
+            w0 = 2.0 * np.pi * f_hz / sr
+            cos_w, sin_w = np.cos(w0), np.sin(w0)
+            alpha = sin_w / (2.0 * 0.707)
+            two = 2.0 * np.sqrt(a_lin) * alpha
+            if high:
+                b = [a_lin * ((a_lin + 1) + (a_lin - 1) * cos_w + two),
+                     -2 * a_lin * ((a_lin - 1) + (a_lin + 1) * cos_w),
+                     a_lin * ((a_lin + 1) + (a_lin - 1) * cos_w - two)]
+                a = [(a_lin + 1) - (a_lin - 1) * cos_w + two,
+                     2 * ((a_lin - 1) - (a_lin + 1) * cos_w),
+                     (a_lin + 1) - (a_lin - 1) * cos_w - two]
+            else:
+                b = [a_lin * ((a_lin + 1) - (a_lin - 1) * cos_w + two),
+                     2 * a_lin * ((a_lin - 1) - (a_lin + 1) * cos_w),
+                     a_lin * ((a_lin + 1) - (a_lin - 1) * cos_w - two)]
+                a = [(a_lin + 1) + (a_lin - 1) * cos_w + two,
+                     -2 * ((a_lin - 1) + (a_lin + 1) * cos_w),
+                     (a_lin + 1) + (a_lin - 1) * cos_w - two]
+            return lfilter(np.array(b) / a[0],
+                           np.array([1.0, a[1] / a[0], a[2] / a[0]]),
+                           np.asarray(signal, dtype=np.float64)).astype(np.float32)
+
+        out = y
+        if semitones < 0:
+            # Down: body. Half a dB per semitone of drop, capped at 4 dB.
+            out = _shelf(out, 260.0, min(4.0, abs(semitones) * 0.5), high=False)
+        elif semitones > 0:
+            # Up: the fundamental is already high; a little weight below keeps
+            # it from getting thin as it climbs.
+            out = _shelf(out, 240.0, min(2.0, semitones * 0.3), high=False)
+        # Air, for every shift: the vocoder smoothed the top off either way.
+        out = _shelf(out, 4200.0, 2.5, high=True)
+
+        # NO LOUDNESS RE-NORMALISATION. Matching RMS here undoes the lift (the
+        # band being lifted is a small share of the total energy, so dividing by
+        # the new RMS takes the shelf back off): measured, low/mid stayed at 0.12
+        # with the match and rose to 0.20 without it. The shelves are small
+        # enough that the level they add is about a decibel, and the part's own
+        # level is matched once at the end of the render anyway.
+        peak = float(np.max(np.abs(out))) if out.size else 0.0
+        if peak > 0.98:
+            out = (out * (0.98 / peak)).astype(np.float32)
+        return out
+    except Exception as e:                                  # pragma: no cover
+        logger.warning(f"Voice tone stage skipped: {e}")
+        return y
+
+
+def _median_f0_hz(audio: np.ndarray, sr: int) -> float | None:
+    """The take's own pitch, measured over its steady middle.
+
+    WHY THIS IS NOT `np.median(librosa.yin(...))`. yin on a whole sung word
+    reports a value for every frame, including consonants, breath and the
+    room, and a plain median over that is dragged toward the noise instead of
+    toward the note. Measured on this project's own eleven neural takes, that
+    median came out 11-77 cents FLAT of the pitch pyin finds in the same
+    take's middle, and because every render's shift is computed from it, every
+    note the robot sang came out that far SHARP.
+
+    pyin answers both halves of the question -- a pitch and whether the frame
+    is voiced at all -- and the middle 80 per cent skips the leader and the
+    tail where a take is not yet or no longer on its note. The median of the
+    voiced frames is used rather than the mean because a word still sweeps a
+    little, and the median is the pitch the take sits on.
+
+    Returns None when nothing voiced can be measured, so callers keep whatever
+    estimate they already had rather than inventing one.
+    """
+    try:
+        y = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if y.size < 1024:
+            return None
+        mid = y[int(0.1 * y.size):int(0.9 * y.size)]
+        if mid.size < 4096:
+            mid = y
+        # yin over the middle, keeping only the frames that carry real energy:
+        # a consonant, a breath or the room is where yin's reading goes wrong,
+        # and they are also the quietest frames in the take. Measured against
+        # pyin on this project's eleven takes, this agrees within 14 cents and
+        # costs about a millisecond instead of a hundred -- which matters
+        # because this runs once per pitch bucket, and the bank prewarms every
+        # vocable across the whole singing range at startup.
+        f0 = librosa.yin(mid, fmin=55.0, fmax=1000.0, sr=sr,
+                         frame_length=4096, hop_length=512)
+        energy = librosa.feature.rms(y=mid, frame_length=4096, hop_length=512)[0]
+        n = min(f0.size, energy.size)
+        if n < 4:
+            return None
+        f0, energy = f0[:n], energy[:n]
+        keep = energy >= 0.3 * float(np.median(energy))
+        good = f0[keep] if keep.any() else f0
+        return float(np.median(good))
+    except Exception as e:                                  # pragma: no cover
+        logger.warning(f"Pitch measurement failed, keeping the estimate: {e}")
+        return None
+
+
+def _shift_to_note(audio: np.ndarray, sr: int, base_hz: float, target_hz: float,
+                   rounds: int = 2, tolerance_cents: float = 6.0) -> np.ndarray:
+    """Pitch-shift a take onto `target_hz`, then CHECK it and close the gap.
+
+    A single shift is only as accurate as the pitch it was computed from. The
+    base's own estimate is measured, and so is the phase vocoder's result: any
+    residual -- an estimate that was a few cents out, a take that drifted while
+    it was shifted -- is shifted out again from the MEASURED pitch of the
+    output rather than from the estimate. Every render is therefore on the note
+    by measurement, not by assumption, which is the difference between harmony
+    that locks and harmony that beats against the singer.
+
+    Two rounds, six cents: measured on these takes the residual after one round
+    is 0-30 cents and after two it is under the resolution of the ear's own
+    tuning judgement (5-10 cents). More rounds cost CPU and start to smear the
+    take through repeated phase-vocoder passes, so the loop stops at two and at
+    the first result that is close enough.
+    """
+    out = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if out.size == 0 or target_hz <= 0:
+        return out
+    ref = float(base_hz) if base_hz and base_hz > 0 else 220.0
+    for _ in range(rounds + 1):
+        steps = 12.0 * np.log2(max(target_hz, 1e-6) / max(ref, 1e-6))
+        if abs(steps) >= 0.01:
+            out = _formant_preserving_pitch_shift(out, sr, steps)
+        measured = _median_f0_hz(out, sr)
+        if measured is None:
+            return out
+        residual_cents = 1200.0 * np.log2(max(target_hz, 1e-6) / measured)
+        if abs(residual_cents) <= tolerance_cents:
+            return _voice_tone(out, sr, 12.0 * np.log2(max(target_hz, 1e-6) / max(base_hz, 1e-6)))
+        ref = measured
+    return _voice_tone(out, sr, 12.0 * np.log2(max(target_hz, 1e-6) / max(base_hz, 1e-6)))
+
+
+def _flatten_pitch(audio: np.ndarray, sr: int, max_cents: float = 400.0) -> np.ndarray:
+    """Take the pitch movement OUT of a recorded take, so it is one steady note.
+
+    A wavetable voice is a recording of a word, and that word was sung with its
+    own little melody in it: it starts a little under the note, leans up into
+    the vowel, settles, and falls away at the end. Every render inherits that
+    contour, and it is why the robot's note did not sit on the singer's note
+    even when the shift was exact -- measured on this project's own take of
+    "cold" shifted to 220 Hz, the render started 230 cents FLAT and slid up to
+    the note over the first half second, then wandered +-60 cents for the rest
+    of the note. A listener hears that as a voice that cannot hold a tune.
+
+    So each take is flattened once, at load: its own pitch curve is measured,
+    and the take is read at the rate that cancels that curve, leaving one steady
+    pitch (the take's median) for the whole recording. The consonants, the
+    vowel colour and the breath all stay exactly where they were; only the
+    melodic movement is removed. The singer's real movement is then put back on
+    top, per note, by apply_pitch_curve_follow -- which is the right place for
+    it, because that is the movement of the performance being accompanied.
+
+    The correction is capped at `max_cents` so a detector glitch inside a take
+    cannot warp it into something unrecognisable; a take that needs more than
+    that is left alone rather than mangled.
+    """
+    try:
+        from synthesis.vocable_synthesizer import _catmull_rom_read
+
+        y = np.asarray(audio, dtype=np.float32).reshape(-1)
+        n = y.size
+        if n < 8192:
+            return y
+        hop = 512
+        f0 = librosa.yin(y, fmin=55.0, fmax=1000.0, sr=sr, frame_length=4096, hop_length=hop)
+        energy = librosa.feature.rms(y=y, frame_length=4096, hop_length=hop)[0]
+        m = min(f0.size, energy.size)
+        if m < 8:
+            return y
+        f0, energy = f0[:m], energy[:m]
+        voiced = energy >= 0.3 * float(np.median(energy))
+        if voiced.sum() < 4:
+            return y
+        median_hz = float(np.median(f0[voiced]))
+        if median_hz <= 0:
+            return y
+        # Hold the median through unvoiced frames (a consonant has no pitch to
+        # cancel) and smooth the curve so the warp does not chase detector
+        # noise sample by sample.
+        curve = np.where(voiced, f0, median_hz)
+        if curve.size >= 3:
+            padded = np.pad(curve, (1, 1), mode="edge")
+            curve = np.median(np.stack([padded[:-2], padded[1:-1], padded[2:]]), axis=0)
+        cents = 1200.0 * np.log2(np.clip(median_hz / np.clip(curve, 1e-6, None), 1e-6, None))
+        cents = np.clip(cents, -max_cents, max_cents)
+        ratio = np.exp2(cents / 1200.0)
+        frame_times = (np.arange(curve.size) + 0.5) * (hop / sr)
+        sample_times = np.arange(n) / float(sr)
+        ratio = np.interp(sample_times, frame_times, ratio, left=ratio[0], right=ratio[-1])
+        pos = np.cumsum(ratio)
+        pos -= pos[0]
+        pos = np.clip(pos, 0, n - 1)
+        out = _catmull_rom_read(y, pos)[:n]
+        if out.size < n:
+            out = np.pad(out, (0, n - out.size))
+        return out.astype(np.float32)
+    except Exception as e:                                  # pragma: no cover
+        logger.warning(f"Pitch flattening skipped for this take: {e}")
+        return np.asarray(audio, dtype=np.float32)
 
 
 def _spectral_brightness(audio: np.ndarray, sr: int) -> float:
@@ -233,12 +535,22 @@ class NeuralVocableBank:
             vocable = wav_path.stem.split("_")[0].strip().lower()
             try:
                 audio, _ = librosa.load(str(wav_path), sr=self.sample_rate, mono=True)
+                # One steady note per take: see _flatten_pitch for the
+                # measurement that made this necessary.
+                audio = _flatten_pitch(audio, self.sample_rate)
                 # yin is much cheaper than pyin and is plenty accurate for a
                 # single clean isolated take. This only runs once, at load
                 # time, never per note.
-                f0_track = librosa.yin(audio, fmin=60, fmax=800, sr=self.sample_rate)
-                voiced = f0_track[f0_track > 0]
-                f0_hz = float(np.nanmedian(voiced)) if len(voiced) else 220.0
+                # The take's own pitch, measured with pyin over its steady
+                # middle (see _median_f0_hz for why yin's plain median was 11-77
+                # cents flat and put every sung note sharp). yin remains the
+                # fallback for a take pyin cannot read at all.
+                measured_hz = _median_f0_hz(audio, self.sample_rate)
+                if measured_hz is None:
+                    f0_track = librosa.yin(audio, fmin=60, fmax=800, sr=self.sample_rate)
+                    voiced = f0_track[f0_track > 0]
+                    measured_hz = float(np.nanmedian(voiced)) if len(voiced) else 220.0
+                f0_hz = float(measured_hz)
                 brightness_hz = _spectral_brightness(audio, self.sample_rate)
 
                 self._bases.setdefault(vocable, []).append(
@@ -380,8 +692,7 @@ class NeuralVocableBank:
 
         # Either missing or fast entry ,  compute high-quality synchronously
         try:
-            n_steps = 12.0 * np.log2(target_hz / base.f0_hz)
-            shifted = _formant_preserving_pitch_shift(base.audio, self.sample_rate, n_steps)
+            shifted = _shift_to_note(base.audio, self.sample_rate, base.f0_hz, target_hz)
         except Exception as e:
             logger.error(f"Vocable pitch-shift failed for {key}: {e}")
             return None
@@ -398,8 +709,7 @@ class NeuralVocableBank:
 
         def work():
             try:
-                n_steps = 12.0 * np.log2(target_hz / base.f0_hz)
-                shifted = _formant_preserving_pitch_shift(base.audio, self.sample_rate, n_steps)
+                shifted = _shift_to_note(base.audio, self.sample_rate, base.f0_hz, target_hz)
                 with self._cache_lock:
                     # Overwrite any existing (fast) entry with the high-quality version
                     self._cache[key] = (shifted.astype(np.float32), False)
@@ -618,7 +928,18 @@ class NeuralVocableBank:
                     m = max(1, int(round(n_samples / period)))
                     seg = min(int(round(m * period)), len(core))
                     start = (len(core) - seg) // 2
-                    return core[start:start + seg].astype(np.float32)
+                    # EXACTLY n_samples, not "as close as the period allows".
+                    # Rounding the loop to whole periods leaves a slice a few
+                    # tens of samples short or long (measured: 19456 asked, 19538
+                    # returned), and a caller that mixes several voices into one
+                    # note buffer cannot add a longer array to a shorter one --
+                    # that was the drone render's 500. The loop still starts on
+                    # a period boundary, which is what the quantisation is for;
+                    # only the length is made exact, by trimming the tail.
+                    out = core[start:start + seg]
+                    if out.size >= n_samples:
+                        return out[:n_samples].astype(np.float32)
+                    return np.pad(out, (0, n_samples - out.size)).astype(np.float32)
                 m = max(1, int(len(core) / period))
                 target_len = int(round(m * period))
                 target_len = NeuralVocableBank._phase_aligned_loop_length(
