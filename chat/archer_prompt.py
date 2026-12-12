@@ -20,6 +20,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from chat.language_id import is_cree, language_of
+from chat.script_guard import normalise_syllabics
 
 __all__ = [
     "ARCHER_SYSTEM_PROMPT", "script_of", "looks_like_cree",
@@ -74,6 +75,11 @@ _TO_ENGLISH = re.compile(
 # preference; "what is the Cree word for horse" is a translation.
 _STRONG_VOCAB = re.compile(
     r"\b(?:cree\s+)?word\s+for\b"
+    # "Which Cree word means dog?" is the same request as "what is the Cree
+    # word for dog", and it used to miss the vocabulary branch and be answered
+    # as chat (5% of the vocabulary paraphrases in Phase 2).
+    r"|\b(?:cree\s+)?word\s+(?:means|is)\b"
+    r"|\bgive\s+me\s+(?:the\s+)?(?:plains\s+)?cree\b"
     r"|\bhow\s+(?:do|would|can)\s+(?:you|i)\s+say\b"
     r"|\btranslate\b",
     re.IGNORECASE,
@@ -104,8 +110,12 @@ _TO_SRO = re.compile(r"\bsro\b|\bstandard\s+roman\b|\broman\s+orthography\b", re
 # to translate), but a greeting is not: it is somebody saying hello, and the
 # reply to hello is hello, not the English gloss of the word. Two words minimum,
 # because a single word on its own is a dictionary lookup.
+# Only the greeting itself. kîkway and pêkîkway are question words, not
+# greetings, and treating "kîkway cî kikîhatâwêstamawin?" as a greeting made the
+# router answer a Cree question with the Cree chat path instead of translating
+# it, which is the opposite of what the message asked for.
 _CREE_GREETING = re.compile(
-    r"^\s*(?:t[âa]n[îi]?(?:'|’)?si|tansi|k[îi]kway|p[êe]k[îi]kway|m[âa]maw[îi]?)\b",
+    r"^\s*(?:t[âa]n[îi]?(?:'|’)?si|tansi)\b",
     re.IGNORECASE,
 )
 
@@ -129,7 +139,13 @@ _ENGLISH_QUESTION = re.compile(
 )
 
 def _nfc(text: str) -> str:
-    return unicodedata.normalize("NFC", str(text))
+    """NFC, then undo spaced-out syllabics so a word is one token.
+
+    People paste syllabics with a space between every character, and invisible
+    joiners travel with copied text. Neither changes what was written, and both
+    make a Cree sentence look like a foreign one to every test downstream.
+    """
+    return normalise_syllabics(unicodedata.normalize("NFC", str(text)))
 
 
 def _normalise_request(text: str) -> str:
@@ -176,11 +192,48 @@ def _asked_for_cree(text: str) -> bool:
     return bool(_TO_CREE.search(text)) and not bool(_MEANING_QUESTION.search(text))
 
 
+# A Cree question put *to the assistant*, rather than a Cree sentence to
+# translate. The signal is deliberately narrow: an interrogative word, a second
+# person, and a question mark. "kîsikâw mîna sîpiy kîsow" has none of the three
+# and stays a translation request, which is what the app is for.
+_CREE_INTERROGATIVE = re.compile(
+    r"\b(?:k[îi]kway|t[âa]n[êe]hki|t[âa]nita|t[âa]nsp[îi]|aw[îi]na)\b",
+    re.IGNORECASE,
+)
+_CREE_SECOND_PERSON = re.compile(
+    r"(?<![\w-])(?:k[îi]ya|k[îi]-(?=\w)|k[îi]\b|c[îi]\b)", re.IGNORECASE
+)
+
+
+def _is_cree_question_to_me(text: str) -> bool:
+    """A Cree question addressed to the assistant, not a sentence to gloss.
+
+    Atim-style single words are lookups, and a Cree sentence with no
+    interrogative is a translation request; both are left alone. This catches
+    the case the audit found: "kîkway kî-itôtaman?" was answered as if the
+    visitor had pasted a sentence for translation, when they had asked the
+    assistant a question in their own language.
+    """
+    text = _nfc(text).strip()
+    if not text or not looks_like_cree(text):
+        return False
+    if not _CREE_INTERROGATIVE.search(text):
+        return False
+    asked = "?" in text or bool(re.search(r"\bc[îi]\b", text))
+    return asked and bool(_CREE_SECOND_PERSON.search(text))
+
+
 def _is_cree_greeting(text: str) -> bool:
     """Is this somebody saying hello in Cree, rather than a sentence to translate?"""
-    if len(str(text).split()) < 2:
+    text = _nfc(text).strip()
+    if not text:
         return False
-    return bool(_CREE_GREETING.match(_nfc(text)))
+    # A bare tânisi is a greeting, not a dictionary lookup, so the one-word
+    # minimum that keeps single Cree nouns on the translation path is lifted
+    # for the greeting itself.
+    if re.fullmatch(r"(?:t[âa]n[îi]?(?:'|’)?si|tansi)[\s.!?]*", text, re.IGNORECASE):
+        return True
+    return len(text.split()) >= 2 and bool(_CREE_GREETING.match(text))
 
 
 def _english_question(text: str) -> str:
@@ -263,7 +316,20 @@ _WORD_FOR = re.compile(
     re.IGNORECASE,
 )
 _IN_CREE = re.compile(
-    r"^\s*what\s+is\s+(.+?)\s+in\s+(?:plains\s+)?cree\s*[?.!]*$",
+    r"^\s*what(?:'s|\s+is)\s+(.+?)\s+in\s+(?:plains\s+)?cree\s*[?.!]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+# "Which Cree word means dog?" and "Give me the Cree for dog." are the same
+# request as "what is the Cree word for dog". Without these the whole question
+# was sent as the sentence to translate, which is how the model ends up
+# translating the question instead of answering it.
+_WHICH_MEANS = re.compile(
+    r"^\s*which\s+(?:plains\s+)?cree\s+word\s+(?:means|is)\s+(.+?)\s*[?.!]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_GIVE_ME = re.compile(
+    r"^\s*(?:please\s+)?(?:give|tell)\s+me\s+(?:the\s+)?(?:plains\s+)?cree\s+"
+    r"(?:word\s+)?(?:for\s+)?(.+?)\s*[?.!]*$",
     re.IGNORECASE | re.DOTALL,
 )
 _INTO = re.compile(
@@ -320,7 +386,7 @@ def _payload(message: str, history: list[tuple[str, str]] | None = None) -> str:
         if last:
             return last
 
-    for pattern in (_SAY, _WORD_FOR, _IN_CREE, _INTO):
+    for pattern in (_SAY, _WORD_FOR, _WHICH_MEANS, _IN_CREE, _GIVE_ME, _INTO):
         match = pattern.match(text)
         if match:
             body = _clean_body(match.group(1))
@@ -363,7 +429,7 @@ def task_of(message: str, has_notes: bool = False,
         if has_notes and notes and _mentions_note(text, notes) and _SONG_INTENT.search(text):
             return "song_notes"
         return "chat"
-    if _is_cree_greeting(text):
+    if _is_cree_greeting(text) or _is_cree_question_to_me(text):
         return "chat"
     if _STRONG_VOCAB.search(text):
         return "translate"

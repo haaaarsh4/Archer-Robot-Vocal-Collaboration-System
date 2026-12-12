@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 import time
 from collections import Counter
@@ -27,7 +28,13 @@ from chat.archer_prompt import (
     wants_cree,
 )
 from chat.cree_glossary import asked_word, gloss_of
+from chat.cree_vocab import (
+    answer_for as _vocab_answer,
+    asked_concept as _vocab_concept,
+    forms_for as _vocab_forms,
+)
 from chat.language_id import language_of
+from chat.script_guard import FOREIGN_SCRIPT_REPLY, foreign_scripts
 from chat.tts_engine import LocalTTS
 from chat.memory import Memory
 from chat import learning
@@ -56,6 +63,21 @@ _CREE_TRANSLATION_MAX_SENTENCES = 2
 # list of English words here any more: a list only catches the words somebody
 # thought of, and English inside a Cree sentence is exactly what the identifier
 # is trained to see.
+
+
+def _foreign_reply(message: str) -> str | None:
+    """Refuse a script this pipeline cannot read, before the model sees it.
+
+    Asked to translate a Chinese or Russian sentence, the model does not refuse:
+    it answers with a Cree-looking string unrelated to the input, and neither
+    the reader nor the validator can tell. The script is a Unicode property, so
+    the decision is made here, before generation, and the answer says which
+    script was not read rather than pretending to translate it.
+    """
+    scripts = foreign_scripts(message)
+    if not scripts:
+        return None
+    return FOREIGN_SCRIPT_REPLY.format(script=sorted(scripts)[0])
 
 
 def _plain_text(text: str) -> str:
@@ -154,16 +176,52 @@ def _bare_word_reply(message: str) -> str | None:
     return f"{said} ({source})" if source else said
 
 
+def _vocab_reply(message: str) -> str | None:
+    """The Cree word for a common English one, from the checked table.
+
+    Asked for the Cree word for "dog", a model answers with the same confidence
+    whether or not it knows; that is how a fresh audit measured 4 of 17 basic
+    words. The word is a fact, so it is read from `data/processed/
+    common_words_cr_en.jsonl`, where every form was verified as a citation form
+    by the analyzer (see eval/build_vocab_set.py).
+
+    A lookup the table does not cover says so. That is not a refusal to help: it
+    is the difference between "this dictionary does not carry it" and a coinage
+    the reader cannot tell from a real word. The answer names no Cree form, so it
+    cannot be mistaken for one.
+    """
+    try:
+        hit = _vocab_answer(message)
+        concept = None if hit else _vocab_concept(message)
+    except Exception:  # noqa: BLE001 - a lookup must never break chat
+        return None
+    if not hit:
+        if not concept or _vocab_forms(concept):
+            return None
+        return (
+            f'I do not have a checked Plains Cree word for "{concept}" in this '
+            "project's dictionary, so I will not guess at one."
+        )
+    concept, forms = hit
+    primary = forms[0]
+    said = f'The Cree word for "{concept}" is {primary}.'
+    others = [f for f in forms[1:] if f != primary]
+    if others:
+        said = f'{said[:-1]}, also written {", ".join(others)}.'
+    return said
+
+
 def _quick_reply(message: str) -> str | None:
-    """The only answers that skip the model: what a word means.
+    """The only answers that skip the model: a fact a dictionary holds.
 
     A greeting, a thanks, "who are you" and every other conversational message
     is the model's own answer, written from the prompt. A table of canned
     sentences is not a conversation, and it only ever covers the exact cases
-    somebody wrote down. What stays here is a fact the dictionaries hold, and a
-    fact does not need a model to state it.
+    somebody wrote down. What stays here is a fact the project's dictionaries
+    hold, in either direction, and a fact does not need a model to state it.
     """
-    return _gloss_reply(message) or _bare_word_reply(message)
+    return (_gloss_reply(message) or _bare_word_reply(message)
+            or _vocab_reply(message))
 
 
 def _reliable_cree(text: str) -> bool:
@@ -189,8 +247,73 @@ def _reliable_cree(text: str) -> bool:
             return False
     return True
 
+def _get_guard():
+    """The Cree validator, or None when it is switched off or unconfigured.
+
+    On by default, in warn mode: the answer is shown with its warnings attached
+    rather than replaced. `chat.guard.enabled: false` in config.yaml turns it
+    off; `mode: block` makes an untraceable answer be replaced by a refusal, for
+    a deployment that prefers that.
+    """
+    global _guard
+    if _guard is not None:
+        return _guard or None
+    settings = _chat_settings().get("guard") or {}
+    if not settings.get("enabled", True):
+        _guard = False
+        return None
+    path = Path(os.environ.get("CREE_ATTESTED") or
+                (Path(os.environ.get("CREE_WORK", Path.home() / "cree-work"))
+                 / "out/export/attested_words.txt"))
+    if not path.exists():
+        logger.warning(f"[guard] no vocabulary at {path}; validation is off")
+        _guard = False
+        return None
+    try:
+        from chat.cree_guard import CreeGuard, load_vocabulary
+        llm = _get_llm()
+        _guard = CreeGuard(
+            llm.cfg.model, load_vocabulary(path), llm.cfg.ollama_url,
+            system=ARCHER_SYSTEM_PROMPT,
+            retries=int(settings.get("retries", 1) or 1),
+            mode=str(settings.get("mode", "warn") or "warn"),
+        )
+        logger.info(f"[guard] on, {len(_guard.vocab):,} word forms, mode {_guard.mode}")
+    except Exception as exc:  # noqa: BLE001 - validation must never break chat
+        logger.warning(f"[guard] could not start: {exc}")
+        _guard = False
+    return _guard or None
+
+
+def _guard_translation(llm: LocalLLMClient, plan, reply_text: str):
+    """Validate a Cree translation; retry once only if a word is unattestable.
+
+    The retry is not a second opinion on style: it is asked because a specific
+    token was in neither the lexicon nor the analyzer, and the retry's answer is
+    used only when it removes that failure. Otherwise the first answer is kept
+    with its warning, which is the whole point of the redesign.
+    """
+    guard = _get_guard()
+    if guard is None:
+        return reply_text, None
+    try:
+        first = guard.check(reply_text)
+        if not first.invalid or guard.retries <= 0:
+            return reply_text, first.as_dict()
+        retry = guard.reply(plan.prompt, num_predict=llm.cfg.max_tokens)
+        info = retry.as_dict()
+        info["first_invalid"] = first.invalid
+        if retry.invalid and len(retry.invalid) >= len(first.invalid):
+            return reply_text, first.as_dict()
+        return retry.answer, info
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[guard] check failed: {exc}")
+        return reply_text, None
+
+
 _rag_index: Optional[SongNotesIndex] = None
 _llm_client: Optional[LocalLLMClient] = None
+_guard = None
 _tts: Optional[LocalTTS] = None
 _svs_pipeline = None  # chat.svs_pipeline.ScratchToSungVoice, built with the app's neural_timbre instance
 
@@ -198,9 +321,9 @@ _svs_pipeline = None  # chat.svs_pipeline.ScratchToSungVoice, built with the app
 def _get_rag() -> SongNotesIndex:
     global _rag_index
     if _rag_index is None:
-        _rag_index = SongNotesIndex(notes_dir="song_notes")
+        _rag_index = SongNotesIndex(notes_dir="data/song_notes")
         n = _rag_index.build_or_load()
-        logger.info(f"Song notes RAG index ready: {n} chunks indexed from song_notes/")
+        logger.info(f"Song notes RAG index ready: {n} chunks indexed from data/song_notes/")
     return _rag_index
 
 
@@ -415,6 +538,7 @@ def chat_prompt(req: PromptRequest):
     choice: every branch is answered by the same model.
     """
     message = (req.message or "").strip()
+    foreign = _foreign_reply(message)
     retrieved = _get_rag().query(message, top_k=4, min_score=MIN_NOTE_SCORE)
     notes = [(Path(r.chunk.source).stem, r.chunk.text) for r in retrieved if r.chunk.text.strip()]
     plan = route(message, notes, [])
@@ -636,34 +760,51 @@ def _cree_answer_pair(llm: LocalLLMClient, english: str) -> tuple[str, bool]:
     ), False
 
 
+def _immediate(req: ChatRequest, reply: str, plan, language: str = "english") -> dict:
+    """A reply that does not need the model, in the same shape as a chat reply."""
+    llm = _get_llm()
+    turn_id = 0
+    if _memory_on():
+        turn_id = _MEMORY.record_turn(
+            req.session_id, req.message, reply, task=plan.task,
+            answer_language=plan.answer_language,
+        )
+    return {
+        "reply": reply,
+        "sources": [],
+        "task": plan.task,
+        "answer_language": plan.answer_language,
+        "machine_translation": False,
+        "used_history": plan.used_history,
+        "language": language,
+        "notes_used": 0,
+        "model": llm.cfg.model if llm.cfg.backend == "ollama" else "llama_cpp",
+        "turn_id": turn_id,
+        "memory_used": 0,
+        "web_used": 0,
+        "remembered": False,
+    }
+
+
 @router.post("")
 def chat(req: ChatRequest):
     started = time.perf_counter()
-    # A word's meaning is a fact, so it is read from the dictionaries instead of
-    # being generated: no retrieval, no model, no wait. See _quick_reply.
+    # The script is decided before anything else: a message the pipeline cannot
+    # read must not reach the model, which would answer it confidently anyway.
+    foreign = _foreign_reply(req.message)
+    if foreign:
+        return _immediate(req, foreign, route(req.message, [], []), "english")
+    # THE ROUTER RUNS ON EVERY MESSAGE. Even a dictionary reply is a message with
+    # a task and an answer language, and the response says which they were
+    # instead of hard-coding "chat". No path answers before the router has read
+    # the message.
+    plan = route(req.message, [], _server_history(req))
+    # A word's meaning, or the Cree word for a common English one, is a fact, so
+    # it is read from the dictionaries instead of being generated. See
+    # _quick_reply.
     quick = _quick_reply(req.message)
     if quick:
-        llm = _get_llm()
-        turn_id = 0
-        if _memory_on():
-            turn_id = _MEMORY.record_turn(
-                req.session_id, req.message, quick, task="chat",
-            )
-        return {
-            "reply": quick,
-            "sources": [],
-            "task": "chat",
-            "answer_language": "en",
-            "machine_translation": False,
-            "used_history": False,
-            "language": "english",
-            "notes_used": 0,
-            "model": llm.cfg.model if llm.cfg.backend == "ollama" else "llama_cpp",
-            "turn_id": turn_id,
-            "memory_used": 0,
-            "web_used": 0,
-            "remembered": False,
-        }
+        return _immediate(req, quick, plan)
     try:
         rag = _get_rag()
         llm = _get_llm()
@@ -695,8 +836,11 @@ def chat(req: ChatRequest):
             reply_text = llm.chat(plan.prompt, chat_history, system_prompt=ARCHER_SYSTEM_PROMPT)
         machine_translation = False
 
+        guard_info = None
         if plan.task == "translate":
             target = _translation_target(plan)
+            if target in {"cr", "cans"}:
+                reply_text, guard_info = _guard_translation(llm, plan, reply_text)
             if target in {"cr", "cans"} and not _reliable_cree(reply_text):
                 reply_text = (
                     "The model could not produce a reliable Cree translation for that "
@@ -752,6 +896,8 @@ def chat(req: ChatRequest):
             "web_used": len(web),
             "remembered": bool(remembered),
         }
+        if guard_info is not None:
+            response["guard"] = guard_info
 
         if req.mode == "audio":
             tts = _get_tts()
@@ -799,18 +945,18 @@ def _stream_events(req: ChatRequest):
     """
     started = time.perf_counter()
 
+    foreign = _foreign_reply(req.message)
+    if foreign:
+        payload = _immediate(req, foreign, route(req.message, [], []))
+        yield _sse({"type": "token", "text": foreign})
+        yield _sse({"type": "done", **payload})
+        return
+    plan = route(req.message, [], _server_history(req))
     quick = _quick_reply(req.message)
     if quick:
-        turn_id = 0
-        if _memory_on():
-            turn_id = _MEMORY.record_turn(
-                req.session_id, req.message, quick, task="chat",
-            )
+        payload = _immediate(req, quick, plan)
         yield _sse({"type": "token", "text": quick})
-        yield _sse({"type": "done", "reply": quick, "sources": [],
-                    "task": "chat", "notes_used": 0, "answer_language": "en",
-                    "turn_id": turn_id, "memory_used": 0, "web_used": 0,
-                    "remembered": False})
+        yield _sse({"type": "done", **payload})
         return
 
     try:

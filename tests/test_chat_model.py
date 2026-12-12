@@ -171,7 +171,10 @@ def test_a_cree_span_inside_an_english_request_is_read_word_by_word():
         ("What is the song Horse about?", False, "chat"),
         ("How do you say river in Cree?", False, "translate"),
         ("Translate into Cree: the river is cold", False, "translate"),
-        ("tânisi", False, "translate"),
+        # A bare tânisi is the greeting, answered in Cree; a Cree sentence with
+        # no interrogative is still a sentence to translate.
+        ("tânisi", False, "chat"),
+        ("kîsikâw mîna sîpiy kîsow", False, "translate"),
         ("What does nêhiyawêwin mean?", False, "chat"),
         # A retrieved note must not turn a word question into a song question.
         ("What does nêhiyawêwin mean?", True, "chat"),
@@ -314,9 +317,9 @@ def test_translation_is_never_padded_with_song_prose():
 
 
 def test_cree_to_english_prompt():
-    prompt = format_prompt("tânisi")
+    prompt = format_prompt("kîsikâw mîna sîpiy kîsow")
     assert prompt.startswith("<|translate|><|cree|><|english|>\n")
-    assert prompt.endswith("\ntânisi")
+    assert prompt.endswith("\nkîsikâw mîna sîpiy kîsow")
 
 
 def test_syllabics_input_keeps_its_script_marker():

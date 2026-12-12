@@ -47,9 +47,13 @@ def test_an_english_question_about_a_cree_phrase_is_still_answered_in_english():
 
 def test_a_single_cree_word_stays_a_lookup_rather_than_a_conversation():
     # One word is a dictionary lookup, so the greeting rule must not claim it.
+    # tânisi is the documented exception: the greeting itself is a greeting even
+    # on its own, and the chat path answers it in Cree (asserted above). The
+    # property this test protects is that an ordinary noun is still a lookup.
     from chat.archer_prompt import _is_cree_greeting
 
-    assert not _is_cree_greeting("tânisi")
+    assert not _is_cree_greeting("maskwa")
+    assert route("maskwa", None).task == "translate"
 
 
 def test_a_bare_cree_sentence_is_still_a_translation_request():

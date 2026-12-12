@@ -414,7 +414,7 @@ synthesis:
 
   texture:
     solo:
-      reverb_amount: 0.08                # a touch of room, close-mic'd feel
+      reverb_amount: 0.08                # a touch of room, close-mic'd feel. 0.22 scored better on a finished file, but not through the whole pipeline
     duet:
       num_voices: 2
       detune_spread_cents: 9.0
@@ -617,3 +617,16 @@ chat:
     max_results: 5
     timeout: 8
     cache_seconds: 600
+  # Validation of a Cree answer, word by word, against the corpus lexicon and
+  # the GiellaLT analyzer. `lexicon OR analyzer` is the Phase 1 metric, and it is
+  # a floor: a word nobody can check is flagged, a word that only the analyzer
+  # knows is a warning, not a failure.
+  #   mode: warn   show the answer, attach the warning (the default)
+  #         block  replace an answer that still invents a word, after `retries`
+  # retries is how many times the model may be asked again, told exactly which
+  # words failed. One is enough: the second answer is checked, and the first is
+  # kept if the retry did not improve it. Set enabled: false to turn it off.
+  guard:
+    enabled: true
+    mode: warn
+    retries: 1
