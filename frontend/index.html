@@ -1238,7 +1238,6 @@
       <span>Enter the site</span>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
     </button>
-    <p class="gate-foot">Kept open on this device while you are using it, and closed after thirty quiet minutes.</p>
   </form>
 </div>
 
@@ -2747,7 +2746,7 @@ A bright, open vowel. The first formant sits high, the second close enough to it
   <section class="paper-card">
     <p class="paper-num"><b>02</b> Indexing</p>
     <h2 class="paper-h2">Turning notes into something searchable</h2>
-    <p class="paper-lede">Every <code>.md</code> and <code>.txt</code> file in <code>song_notes/</code> is read, split into chunks of roughly 900 characters along paragraph boundaries, and embedded into a 384-dimensional vector by all-MiniLM-L6-v2 on the CPU.</p>
+    <p class="paper-lede">Every <code>.md</code> and <code>.txt</code> file in <code>data/song_notes/</code> is read, split into chunks of roughly 900 characters along paragraph boundaries, and embedded into a 384-dimensional vector by all-MiniLM-L6-v2 on the CPU.</p>
     <p class="paper-p">That embedding model is a search index, not a chat model. It ranks passages and never writes an answer; the one language model reads whatever the index returns. So the install has one generator, <code>archer:14b</code>, plus this small fixed encoder that ships with the retrieval dependency.</p>
     <p class="paper-p">The chunk size is a compromise between two failures. Too large and a passage about the wrong song dilutes the one relevant paragraph; too small and a thought gets cut before it reaches its point. Paragraph-aware splitting keeps whole thoughts together. A paragraph that is longer than one chunk is windowed instead, and the 150-character overlap covers the seam.</p>
     <p class="paper-p">Rebuilding every embedding on every start would be wasteful, so the index is incremental. Each file's content is hashed, and the hash is stored in a manifest alongside the vector offsets. On the next start, an unchanged file reuses its cached vectors; only a changed file is re-chunked and re-embedded. Changing one note does not re-read the corpus.</p>
@@ -3048,7 +3047,7 @@ A bright, open vowel. The first formant sits high, the second close enough to it
     <p class="paper-quiet" style="margin-top:12px">Word counts are the text examined before cleaning, except the totals above, which are what survived. All thirteen are written to <code>ledger.json</code> by the loader. Watkins 1865 travels inside the project entry, and anything placed in <code>uploads/</code> is read and recorded as unspecified until someone labels it.</p>
 
     <p class="paper-p" style="margin-top:18px">The corpus is built on the EdTeKLA Indigenous Languages Corpora at the University of Alberta, the Plains Cree Figurative Language corpus by KonradBRG, Cree Wikipedia, the FineWeb-2, FinePDFs, FineTranslations, GlotCC and GlotStoryBook releases, Tatoeba, the Internet Archive's public-domain Cree books, and the GiellaLT lang-crk lexicon and public texts from ALTLab at the University of Alberta, with the Maskwacîs Education Schools Commission and First Nations University. The orthography tables follow GiellaLT's Latn to Cans and Cans to Latn transducers.</p>
-    <p class="paper-p">The song notes are Archer Pechawis's own. They are read from <code>song_notes/</code> to build grounded question and answer examples and are not redistributed as a text corpus.</p>
+    <p class="paper-p">The song notes are Archer Pechawis's own. They are read from <code>data/song_notes/</code> to build grounded question and answer examples and are not redistributed as a text corpus.</p>
     <div class="paper-note" style="margin-top:18px"><b>The licence follows the data.</b> Because part of the corpus is NonCommercial ShareAlike, the adapter and the model card carry CC BY-NC-SA 4.0, while the base weights keep Qwen's own licence. The report card records the same terms beside every source, so a redistribution can be checked against the material it came from rather than guessed at.</div>
   </section>
 
@@ -3819,7 +3818,7 @@ PY</div>
 python tools/site_evidence.py --only pitch
 python tools/site_evidence.py --list
 python -m pytest tests -q               # the unit and integration tests</div>
-    <p class="paper-p" style="margin-top:16px">The heavy suites (<code>rvc</code>, <code>asr</code>, <code>bands</code>) talk to the running app, so start <code>server.py</code> first; they skip with a clear message if it is not reachable. The JSON record is written to <code>reports/site_evidence.json</code>, and the charts are written beside the site's own assets.</p>
+    <p class="paper-p" style="margin-top:16px">The heavy suites (<code>rvc</code>, <code>asr</code>, <code>bands</code>) talk to the running app, so start <code>server.py</code> first; they skip with a clear message if it is not reachable. The JSON record is written to <code>data/reports/site_evidence.json</code>, and the charts are written beside the site's own assets.</p>
     <p class="paper-caption">These are objective measurements: they show that the note is in tune, the band sits under the voice, and the timing lands on the grid. The demo pages are where you hear the result and judge the phrase for yourself.</p>
   </section>
 
@@ -4613,12 +4612,9 @@ python -m pytest tests -q               # the unit and integration tests</div>
       <li style="--mi:6"><button data-page="synthesis" onclick="showPage('synthesis')"><span class="mi-num">04</span><span class="mi-name">Vocable Synthesis</span><span class="mi-note">The voice</span></button></li>
       <li style="--mi:7"><button data-page="translation" onclick="showPage('translation')"><span class="mi-num">05</span><span class="mi-name">Cree Sentiment</span><span class="mi-note">The language</span></button></li>
       <li style="--mi:8"><button data-page="chat" onclick="showPage('chat')"><span class="mi-num">06</span><span class="mi-name">Archer Bot</span><span class="mi-note">The notes and the language</span></button></li>
-      <li style="--mi:9"><button data-page="singsong" onclick="showPage('singsong')"><span class="mi-num">07</span><span class="mi-name">SingSong</span><span class="mi-note">Generated band</span></button></li>
-      <li style="--mi:10"><button data-page="mysong" onclick="showPage('mysong')"><span class="mi-num">08</span><span class="mi-name">MySong</span><span class="mi-note">Chord band</span></button></li>
-      <li style="--mi:11"><button data-page="measurements" onclick="showPage('measurements')"><span class="mi-num">09</span><span class="mi-name">Measurements</span><span class="mi-note">The evidence</span></button></li>
-      <li style="--mi:12"><button data-page="demo" onclick="showPage('demo')"><span class="mi-num">10</span><span class="mi-name">Sing With Archer</span><span class="mi-note">Live demo</span></button></li>
+      <li style="--mi:9"><button data-page="demo" onclick="showPage('demo')"><span class="mi-num">07</span><span class="mi-name">Sing With Archer</span><span class="mi-note">Live demo</span></button></li>
     </ul>
-    <div class="menu-foot" style="--mi:13">
+    <div class="menu-foot" style="--mi:10">
       Built around the practice of Archer Pechawis. Read his own site at
       <a href="http://apxo.net" target="_blank" rel="noopener">apxo.net</a>.
       Everything here runs on this machine, offline.
@@ -11858,7 +11854,10 @@ function _startMicLiveTranscript() {
   // Rough instant preview, same Vosk-over-websocket mechanism as the
   // Cree panel, wired to this panel's own mic audio graph.
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  micLiveCaptionSocket = new WebSocket(`${wsProto}//${location.host}/ws/live-transcribe?sample_rate=${micAudioCtx.sampleRate}`);
+  // language=crk: this page is the nêhiyawêwin singing panel, so the rough preview is
+  // read by the Cree recogniser (MMS-1b + crk adapters, rolling window) instead of
+  // Vosk, which is an English model and answers sung Cree with English words.
+  micLiveCaptionSocket = new WebSocket(`${wsProto}//${location.host}/ws/live-transcribe?sample_rate=${micAudioCtx.sampleRate}&language=crk`);
   micLiveCaptionSocket.binaryType = 'arraybuffer';
   micLiveCaptionSocket.onmessage = (event) => {
     let msg;
@@ -12558,11 +12557,11 @@ function setCreeMicLanguage(lang) {
   creeMicLanguage = lang;
   document.getElementById('cree-lang-en').classList.toggle('active', lang === 'en');
   document.getElementById('cree-lang-cr').classList.toggle('active', lang === 'cr');
-  // Vosk's model here is English-only, only run the live-caption layer
-  // in English mode (same fundamental gap Whisper has for Cree).
+  // Both languages get the live-caption layer now. The socket picks its engine
+  // from the language tag (Vosk for English, the MMS crk stack for Cree), so
+  // switching language restarts it rather than turning it off.
   if (creeMicRunning) {
-    if (lang === 'en') startCreeLiveCaptions();
-    else stopCreeLiveCaptions();
+    startCreeLiveCaptions();
   }
 }
 
@@ -12596,12 +12595,17 @@ let creeLiveProcessor = null;
 let creeLiveSilentGain = null;
 
 function startCreeLiveCaptions() {
-  if (creeMicLanguage !== 'en' || !creeLiveAudioCtx || !creeLiveSourceNode) return;
+  // Both languages get a preview now. The socket picks the engine from the
+  // language tag: Vosk for English, the Cree stack for nêhiyawêwin. Vosk is
+  // English-only, and this panel used to skip the preview entirely when Cree
+  // was selected rather than show the wrong language's words.
+  if (!creeLiveAudioCtx || !creeLiveSourceNode) return;
   stopCreeLiveCaptions();
 
   const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const sampleRate = creeLiveAudioCtx.sampleRate;
-  creeLiveSocket = new WebSocket(`${wsProto}//${location.host}/ws/live-transcribe?sample_rate=${sampleRate}`);
+  const langTag = creeMicLanguage === 'en' ? 'en' : 'crk';
+  creeLiveSocket = new WebSocket(`${wsProto}//${location.host}/ws/live-transcribe?sample_rate=${sampleRate}&language=${langTag}`);
   creeLiveSocket.binaryType = 'arraybuffer';
 
   creeLiveSocket.onmessage = (event) => {
@@ -13004,9 +13008,9 @@ function startCreeMic() {
 }
 
 // Runs after each detected phrase: sends the recorded audio to
-// /api/transcribe (Whisper, server-side, see WHISPER_MODEL_DIR in
-// server.py for why this replaced the browser's built-in speech
-// recognition) for the words, and to /api/pitch/analyze-track (this
+// /api/transcribe for the words -- Whisper for English, and Meta's MMS crk
+// stack when the language is Cree, chosen server-side from the language tag --
+// and to /api/pitch/analyze-track (this
 // project's own RMVPE/YIN pitch engine) for a real pitch-range reading,
 // plus real loudness mean/variance from the RMS samples collected during
 // the segment. All three then feed the sentiment pipeline together.
@@ -13747,7 +13751,35 @@ document.addEventListener('DOMContentLoaded', () => {
   // The voice-model picker is built from config.yaml, not from this markup:
   // see _syncVoiceModelButtons.
   _syncVoiceModelButtons();
+  _preferNeuralVoiceWhenReady();
 });
+
+// THE TRAINED VOICE IS THE DEFAULT WHEN IT IS THERE.
+//
+// The panel used to open on DSP, which is the wavetable voice: a recorded take
+// stretched and shifted to the note. It is instant and it is not a person. The
+// Neural engine sends the same part through the trained voice model and comes
+// back sounding like a singer, and it was only ever reached by finding the
+// engine picker first -- so the first thing most people heard was the weaker
+// of the two. When the sidecar answers /health with a loaded voice, the panel
+// now opens on Neural. Nothing is assumed: if the sidecar is not running, or
+// has no voice loaded, the page stays on DSP exactly as before, and a person
+// who picks an engine themselves is never overridden (this only runs once, at
+// load, and only while the page is still on its own default).
+async function _preferNeuralVoiceWhenReady() {
+  if (demoVoiceEngine !== 'dsp') return;
+  try {
+    const resp = await fetch('/neural/status');
+    if (!resp.ok) return;
+    const status = await resp.json();
+    if (!status.sidecar_reachable || !(status.voices_loaded > 0)) return;
+    const btn = document.querySelector('#demo-voice-engine-toggle .interval-btn[data-engine="neural"]');
+    if (!btn) return;
+    setDemoVoiceEngine('neural', btn);
+  } catch (err) {
+    // No sidecar, no change: DSP is the fallback and it is already selected.
+  }
+}
 
 //, drag-to-resize for the chat panel (grows from the top-right corner,
 //    since the panel is anchored to the bottom-right of the screen)
