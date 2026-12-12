@@ -1,0 +1,28 @@
+{
+ "meta": {
+  "checkpoint": "/home/harsh-upadhyay/Documents/CS Projects/Archer Robot/Archer-Robot-Vocal-Collaboration-System/data/models/transformer_mt.pt",
+  "checkpoint_bytes": 12327261,
+  "pairs": "/home/harsh-upadhyay/Documents/CS Projects/Archer Robot/Archer-Robot-Vocal-Collaboration-System/data/eval/parallel_test_110.jsonl",
+  "beam": 5,
+  "n": 12,
+  "sacrebleu": "corpus_chrf(word_order=2) = chrF++, corpus_bleu defaults",
+  "direction": "crk->eng",
+  "load_seconds": 0.12,
+  "translate_seconds": 0.51,
+  "row_seconds": 0.043,
+  "timestamp": "2026-12-11 18:22:50"
+ },
+ "cleaning": {
+  "requested": 110,
+  "kept": 54,
+  "dropped_exact_pair_in_training": 55,
+  "dropped_same_cree_in_training": 1,
+  "training_file": "/home/harsh-upadhyay/Documents/CS Projects/Archer Robot/Archer-Robot-Vocal-Collaboration-System/data/processed/parallel_cr_en_combined.jsonl"
+ },
+ "score": {
+  "chrf_pp": 9.36,
+  "bleu": 1.45,
+  "exact": 0.0,
+  "empty": 0
+ }
+}

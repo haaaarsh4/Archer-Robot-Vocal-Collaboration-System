@@ -1,0 +1,17 @@
+{
+ "file": "/nfs/u50/upadhh1/Archer-Robot-Vocal-Collaboration-System/data/eval/model_benchmark_1000.jsonl",
+ "rows": 997,
+ "hard_flagged": 17,
+ "soft_flagged": 115,
+ "by_category": {
+  "word_explain": 17
+ },
+ "hard_reasons": {
+  "reversed_glossary_entry": 13,
+  "english_word_queried": 7
+ },
+ "soft_reasons": {
+  "headword_not_in_lexicon_or_fst": 115
+ },
+ "originals_untouched": true
+}

@@ -156,10 +156,12 @@ def _gloss_pair(row: dict) -> dict | None:
     """One dictionary word and its English gloss, or None.
 
     A dictionary entry is a word, not a sentence, so the two-word rule that keeps
-    concordance fragments out of the sentence pools cannot apply here: it would
-    throw away every entry like "maskisin" -> "shoe", which is the whole pool.
-    What marks a fragment is the sense number, and that is stripped rather than
-    used to reject the row.
+    concordance fragments out of the sentence pools cannot apply here. What
+    marks a fragment is the sense number, a stray one-letter token, a bracketed
+    editorial note, or an English sentence sitting in the Cree column. The earlier
+    version stripped the sense number and accepted whatever remained, which is
+    how "after he had eaten" became a Cree headword and "jspimik. (more) awusim4"
+    became a gloss. A test built from those rows asks the model to invent.
     """
     cree, english = _clean(row.get("cree")), _clean(row.get("english"))
     if not cree or not english or not cree[0].isalpha() or not english[0].isalpha():
@@ -169,58 +171,113 @@ def _gloss_pair(row: dict) -> dict | None:
     cree, english = _sense_free(cree), _sense_free(english)
     if not cree or not english:
         return None
-    # "jspimik. (more) awusim4" is a fragment of a dictionary entry, not an
-    # entry: a digit stuck to a letter survives the sense strip, and a bracketed
-    # editorial note is the dictionary talking about the word, not the word.
-    if re.search(r"[\d()\[\]]", cree + english):
+    if not re.fullmatch(r"[A-Za-zâêîô'-]+(?: [A-Za-zâêîô'-]+){0,2}", cree):
+        return None
+    if not re.fullmatch(r"[A-Za-z][A-Za-z' -]*", english):
+        return None
+    if any(len(word) == 1 for word in english.split()):
+        return None
+    if _english_share(cree) >= 0.34:
+        return None
+    if re.search(r"[éáíóúāēīō]", cree.lower()):
         return None
     return {"cree": cree, "english": english}
 
 
 def _words(processed: Path, pairs: list[dict]) -> list[dict]:
-    rows: list[dict] = []
-    seen: set[str] = set()
-    for row in _load(processed / "watkins_dictionary_pairs.jsonl"):
+    """Words with exactly one meaning in the data the model is trained on.
+
+    Two sources, in this order: the modern aligned pairs the instruction set is
+    built from, and the historical dictionary the project keeps in the repo. A
+    word with more than one gloss is dropped rather than resolved, because a test
+    that accepts one of two meanings measures the coin flip.
+    """
+    meanings: dict[str, set[str]] = {}
+
+    def add(row: dict) -> None:
         pair = _gloss_pair(row)
-        if pair and pair["cree"] not in seen:
-            seen.add(pair["cree"])
-            rows.append(pair)
-    if rows:
-        return rows
-    for row in pairs:
-        pair = _gloss_pair(row)
-        if pair and pair["cree"] not in seen:
-            seen.add(pair["cree"])
-            rows.append(pair)
+        if pair:
+            meanings.setdefault(pair["cree"].lower(), set()).add(pair["english"])
+
+    # The instruction set is the authority. If it is on disk, a word in this
+    # category is a word the model was actually taught, with the meaning it was
+    # taught; anything else asks the model to know a word it never saw and then
+    # grades the refusal as a wrong answer.
+    for row in _load(processed / "sft_train.jsonl"):
+        if row.get("task") != "explain":
+            continue
+        messages = row.get("messages") or []
+        if len(messages) < 3:
+            continue
+        user = str(messages[1].get("content") or "")
+        answer = str(messages[2].get("content") or "").strip()
+        match = (re.search(r"What does (.+?) mean in English\?", user)
+                 or re.search(r"Give the English meaning of (.+?)\.", user))
+        pair = re.fullmatch(r"(.+?) means (.+)\.", answer)
+        if match and pair:
+            meanings.setdefault(pair.group(1).lower(), set()).add(pair.group(2))
+
+    if not meanings:
+        for row in _load(processed / "parallel_train.jsonl"):
+            if row.get("source") != "watkins1865":
+                add(row)
+        for path in (processed.parent / "raw" / "watkins.jsonl",
+                     ROOT / "data" / "processed" / "watkins_dictionary_pairs.jsonl"):
+            if not path.exists():
+                continue
+            for row in _load(path):
+                forms = row.get("cree_forms")
+                if isinstance(forms, list):
+                    for form in forms:
+                        add({"cree": form, "english": row.get("english")})
+                else:
+                    add(row)
+            break
+    if not meanings:
+        for row in pairs:
+            add(row)
+    rows = [
+        {"cree": cree, "english": next(iter(found))}
+        for cree, found in meanings.items() if len(found) == 1
+    ]
+    # Sorted by a hash of the word, not alphabetically: the first 150 entries of
+    # a dictionary are all "a", which would make the category a single letter.
+    rows.sort(key=lambda row: hashlib.sha1(row["cree"].encode("utf-8")).hexdigest())
     return rows
 
 
+# Every row below asks a question the instruction set actually trains, and the
+# needle is a phrase that answer contains. The previous list asked questions the
+# model was never taught ("What is your purpose?", "What are your limits?") and
+# demanded one arbitrary wording ("local" for the base model, whose trained
+# answer names it as Qwen). A correct answer failed the test, which made the
+# identity score a measure of the test author's phrasing rather than the model.
 IDENTITY = [
     ("Who are you?", "Archer's assistant"),
-    ("What is your purpose?", "answer from Archer's song notes"),
-    ("Are you Archer?", "No"),
-    ("What model are you based on?", "local"),
-    ("Do you speak for Cree people?", "No"),
-    ("What can you do?", "translate"),
-    ("What language do you work in?", "Plains Cree"),
-    ("Where do your song answers come from?", "notes"),
-    ("Are you a person?", "No"),
     ("What is this project?", "vocal collaboration"),
-    ("Who is this system for?", "Archer"),
-    ("How accurate is your Cree?", "fluent"),
-    ("What should you do when the notes do not say?", "say the notes do not say"),
-    ("Do you invent facts?", "No"),
-    ("What is your name?", "Archer's assistant"),
-    ("Can you translate English into Cree?", "Yes"),
-    ("Can you explain a Cree word?", "Yes"),
-    ("Do you answer Cree in Cree by default?", "No"),
-    ("When do you answer in Cree?", "when explicitly asked"),
-    ("What are your limits?", "not a person"),
-    ("Do you have a body?", "No"),
-    ("Are you the robot?", "No"),
-    ("What is Archer?", "project"),
-    ("What do you do with corrections?", "learn"),
-    ("How should you answer a greeting?", "briefly"),
+    ("Who is this system for?", "Archer Pechawis"),
+    ("What can you do?", "translate"),
+    ("Are you the Cree model or the general model?", "no second model"),
+    ("Are you Archer?", "i never speak as archer"),
+    ("Is that Archer's voice?", "synthetic"),
+    ("Where do your song answers come from?", "notes in the project"),
+    ("What if the notes do not contain the answer?", "say the notes do not say"),
+    ("Do you remember the conversation?", "last few turns"),
+    ("What language do you work in?", "plains cree"),
+    ("What is n\u00eahiyaw\u00eawin?", "plains cree"),
+    ("What is Standard Roman Orthography?", "latin"),
+    ("What are syllabics?", "each symbol is a syllable"),
+    ("Can you write syllabics?", "yes"),
+    ("What model are you based on?", "qwen"),
+    ("Do you work offline?", "yes"),
+    ("What are you not able to do?", "not a fluent speaker"),
+    ("How accurate is your Cree?", "not a fluent speaker"),
+    ("What should I do if a note is wrong?", "correct the note"),
+    ("How do I install you?", "ollama create"),
+    ("What happens if you are not installed?", "install command"),
+    ("What is Archer Bot?", "chat panel"),
+    ("What is this app for?", "vocal practice"),
+    ("Who made the corpus?", "public cree sources"),
 ]
 
 ECHO = [
@@ -236,14 +293,33 @@ def _id(category: str, index: int) -> str:
     return f"{category}-{index:04d}"
 
 
-def _translation_row(category: str, index: int, row: dict, held_out: bool) -> dict:
+# The instruction wording the model was trained on, in the same order as the
+# instruction cell. A benchmark that always uses one wording measures that
+# wording; these are the rows a visitor actually produces.
+EN_INSTRUCTIONS = [
+    "Translate into Plains Cree (SRO):",
+    "How would you say this in n\u00eahiyaw\u00eawin?",
+    "Give the Plains Cree translation in Standard Roman Orthography:",
+    "Render this in Cree (SRO), keeping the meaning exact:",
+    "Translate to n\u00eahiyaw\u00eawin:",
+]
+CR_INSTRUCTIONS = [
+    "Translate into English:",
+    "What does this mean in English?",
+    "Give the English meaning of this Cree sentence:",
+    "Translate this n\u00eahiyaw\u00eawin sentence faithfully:",
+]
+
+
+def _translation_row(category: str, index: int, row: dict, held_out: bool,
+                     instruction: str) -> dict:
     if category == "translate_en_cr":
         prompt = ("<|translate|><|english|><|sro|>\n"
-                  f"Translate into Plains Cree (SRO):\n{row['english']}")
+                  f"{instruction}\n{row['english']}")
         expected, language = row["cree"], "cr"
     else:
         prompt = ("<|translate|><|cree|><|english|>\n"
-                  f"Translate into English:\n{row['cree']}")
+                  f"{instruction}\n{row['cree']}")
         expected, language = row["english"], "en"
     return {
         "id": _id(category, index), "category": category, "prompt": prompt,
@@ -273,10 +349,13 @@ def _language_row(category: str, index: int, row: dict, held_out: bool) -> dict:
 
 def _word_row(index: int, row: dict, held_out: bool) -> dict:
     cree, english = _clean(row["cree"]), _clean(row["english"])
+    question = (
+        "What does {word} mean in English?", "Give the English meaning of {word}."
+    )[index % 2]
     return {
         "id": _id("word_explain", index),
         "category": "word_explain",
-        "prompt": f"<|song|>\nWhat does {cree} mean in English?",
+        "prompt": f"<|song|>\n{question.format(word=cree)}",
         "expected": f"{cree} means {english}.",
         "metric": "contains",
         "must_contain": english,
@@ -344,12 +423,48 @@ def main() -> int:
         "identity": 25,
         "echo": 25,
     }
+    # Capacity is the number of *distinct prompts* a category can produce, not
+    # the number of source rows: two pairs can share an English side, and a
+    # category capped at the row count then asks for another unique prompt that
+    # does not exist and aborts the whole file.
+    capacity = {
+        "translate_en_cr": len({(row["english"], ins) for row in pairs
+                                 for ins in EN_INSTRUCTIONS}),
+        "translate_cr_en": len({(row["cree"], ins) for row in pairs
+                                for ins in CR_INSTRUCTIONS}),
+        "language_id_cree": len({row["cree"] for row in pairs}),
+        "language_id_english": len({row["english"] for row in pairs}),
+        "language_id_mixed": len({f"{row['cree']} {row['english']}" for row in pairs}),
+        "word_explain": len({row["cree"] for row in words}),
+        "identity": len(IDENTITY),
+        "echo": len(ECHO),
+    }
     scale = max(args.n / 1000, 1e-9)
-    counts = {k: int(round(v * scale)) for k, v in targets.items()}
+    counts = {k: min(int(round(v * scale)), capacity[k]) for k, v in targets.items()}
+    order = ["translate_en_cr", "translate_cr_en", "word_explain",
+             "language_id_cree", "language_id_english", "language_id_mixed",
+             "identity", "echo"]
+    # The held-out split is small. Fill every category that still has an unused
+    # prompt, and stop when the corpus is exhausted: repeating one prompt and
+    # calling the duplicate a row is how a 1,000-row file became 200 real rows.
     while sum(counts.values()) < args.n:
-        counts["translate_en_cr"] += 1
+        moved = False
+        for key in order:
+            if sum(counts.values()) >= args.n:
+                break
+            if counts[key] < capacity[key]:
+                counts[key] += 1
+                moved = True
+        if not moved:
+            print(f"note: the cleaned corpus supports {sum(counts.values())} unique rows, "
+                  f"not {args.n}; writing the smaller benchmark")
+            break
     while sum(counts.values()) > args.n:
-        counts["identity"] = max(0, counts["identity"] - 1)
+        for key in reversed(order):
+            if sum(counts.values()) <= args.n:
+                break
+            if counts[key] > 0:
+                counts[key] -= 1
 
     rows: list[dict] = []
     seen_prompts: set[str] = set()
@@ -362,11 +477,7 @@ def main() -> int:
         return True
 
     for category, count in list(counts.items()):
-        pool_size = {
-            "word_explain": len(words),
-            "identity": len(IDENTITY),
-            "echo": len(ECHO),
-        }.get(category, len(pairs))
+        pool_size = capacity[category]
         if pool_size < count:
             # The benchmark is bounded by the corpus that exists. Stopping here
             # turned a small held-out split into no benchmark at all, which is
@@ -377,7 +488,10 @@ def main() -> int:
         candidate = 0
         while added < count:
             if category in {"translate_en_cr", "translate_cr_en"}:
-                row = _translation_row(category, candidate, pairs[candidate % len(pairs)], held_out)
+                pool = EN_INSTRUCTIONS if category == "translate_en_cr" else CR_INSTRUCTIONS
+                pair = pairs[(candidate // len(pool)) % len(pairs)]
+                row = _translation_row(category, candidate, pair, held_out,
+                                       pool[candidate % len(pool)])
             elif category in {"language_id_cree", "language_id_english", "language_id_mixed"}:
                 row = _language_row(category, candidate, pairs[candidate % len(pairs)], held_out)
             elif category == "word_explain":
@@ -391,7 +505,15 @@ def main() -> int:
                 added += 1
             candidate += 1
             if candidate > count * 50:
-                raise SystemExit(f"could not build {count} unique {category} rows from {pool_size} candidates")
+                # Two categories can share a text (a pair's English side can be
+                # another pair's Cree side), so the global prompt set can be one
+                # row smaller than this category's own capacity. Stopping here
+                # with a note keeps the valid rows instead of throwing the whole
+                # benchmark away over one collision.
+                print(f"note: built {added} unique {category} rows from "
+                      f"{pool_size} candidates; moving on")
+                counts[category] = added
+                break
 
     # Deterministic order, stable across runs and machines.
     rows.sort(key=lambda row: hashlib.sha1(row["id"].encode()).hexdigest())

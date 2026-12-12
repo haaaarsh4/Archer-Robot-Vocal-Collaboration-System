@@ -1,0 +1,124 @@
+{
+ "concepts_asked": 113,
+ "concepts_grounded": 110,
+ "dropped": [
+  {
+   "concept": "cow",
+   "form": "mosôstos",
+   "reason": "not a citation form in the analyzer"
+  },
+  {
+   "concept": "cow",
+   "reason": "no verified form"
+  },
+  {
+   "concept": "grandfather",
+   "form": "moshôm",
+   "reason": "not a citation form in the analyzer"
+  },
+  {
+   "concept": "laugh",
+   "form": "pâhpêw",
+   "reason": "not a citation form in the analyzer"
+  },
+  {
+   "concept": "laugh",
+   "reason": "no verified form"
+  },
+  {
+   "concept": "prayer",
+   "form": "ayamihêwin",
+   "reason": "not a citation form in the analyzer"
+  },
+  {
+   "concept": "prayer",
+   "reason": "no verified form"
+  }
+ ],
+ "by_category": {
+  "animal": 15,
+  "nature": 14,
+  "time": 9,
+  "person": 13,
+  "body": 4,
+  "food": 4,
+  "colour": 5,
+  "number": 10,
+  "verb": 22,
+  "adjective": 2,
+  "object": 7,
+  "place": 1,
+  "culture": 4
+ },
+ "with_corpus_support": 50,
+ "without_corpus_support": [
+  "bear",
+  "wolf",
+  "horse",
+  "rabbit",
+  "moose",
+  "eagle",
+  "snake",
+  "muskrat",
+  "beaver",
+  "sun",
+  "star",
+  "fire",
+  "grass",
+  "stone",
+  "river",
+  "lake",
+  "snow",
+  "ice",
+  "island",
+  "night",
+  "morning",
+  "winter",
+  "summer",
+  "girl",
+  "grandmother",
+  "grandfather",
+  "brother",
+  "person",
+  "chief",
+  "blood",
+  "bone",
+  "bread",
+  "meat",
+  "berry",
+  "egg",
+  "yellow",
+  "six",
+  "eight",
+  "nine",
+  "drink",
+  "hear",
+  "speak",
+  "sing",
+  "dance",
+  "sit",
+  "stand",
+  "love",
+  "help",
+  "cry",
+  "die",
+  "live",
+  "write",
+  "cold",
+  "gun",
+  "money",
+  "road",
+  "song",
+  "word",
+  "name",
+  "spirit"
+ ],
+ "mean_corpus_support": 3.3,
+ "forms": 117,
+ "forms_in_lexicon": 110,
+ "rule": "curated SRO mapping; every form must be a citation form in the analyzer (lexical category, no plural/obviative/fragment analysis); lexicon membership and corpus support are reported, not required",
+ "excluded_pairs": [
+  "data/eval/parallel_test_110.jsonl",
+  "data/eval/model_benchmark_1000.jsonl"
+ ]
+}

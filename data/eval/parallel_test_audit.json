@@ -1,0 +1,19 @@
+{
+ "file": "/nfs/u50/upadhh1/Archer-Robot-Vocal-Collaboration-System/data/eval/parallel_test_110.jsonl",
+ "rows": 110,
+ "hard_flagged": 10,
+ "soft_flagged": 7,
+ "clean": 100,
+ "clean_strict": 93,
+ "hard_reasons": {
+  "non_parallel_identical": 10
+ },
+ "soft_reasons": {
+  "single_letter_fragments": 4,
+  "long_gt_60_words": 3,
+  "mixed_syllabics": 2,
+  "embedded_digits": 4,
+  "unexpected_chars:\u166d": 1
+ },
+ "originals_untouched": true
+}
