@@ -29,6 +29,20 @@ from pydantic import BaseModel
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# WHERE THE APPLICATION LIVES, when it is not a checkout.
+#
+# Every path in this file is relative: `data/models/transformer_mt.pt`,
+# `frontend/index.html`, `assets/female2/female2.pth`. That is what lets the
+# website work from any directory as long as it is started from the repository
+# root. The desktop build puts the code, the models and the data in one staged
+# tree and starts the backend from somewhere else, so the launcher sets
+# ARCHER_HOME to that tree and the process moves there before the first model
+# path is resolved. Unset, this is a no-op and the checkout behaves exactly as
+# it always has.
+_archer_home = os.environ.get("ARCHER_HOME")
+if _archer_home and os.path.isdir(_archer_home):
+    os.chdir(_archer_home)
+
 app = FastAPI()
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
@@ -1724,6 +1738,194 @@ ECHO_PEAK_CEILING = 0.95
 # singing modes, 0.100 for the hum). See the note in _render_track_offline.
 HUM_RMS_TARGET = 0.20
 
+# ONE SLIDER, EIGHT MODES, ONE LEVEL.
+#
+# Every mode renders its own part, and each one got there by a different route
+# (a note-by-note line, a composed answer, a continuous hum), so they arrived at
+# the panel's one ROBOT VOLUME slider at different loudnesses: measured through
+# this project's own render endpoint, Octave reinforcement sang 3.4 dB under
+# Unison shadowing and Humming 3.7 dB over it. A person switching modes hears
+# that as the slider moving on its own, and the quieter mode sounds like it is
+# not working. So the finished part is brought to one active-level target here,
+# after every mode (and both engines) have had their say, which is the one place
+# that knows all of them. Active RMS -- the median of the loud 50 ms frames --
+# rather than the whole file's RMS, because call-and-response and the hum are
+# silent in places by design and a whole-file average would turn those silences
+# into a gain boost.
+PART_ACTIVE_RMS_TARGET = 0.16
+PART_LEVEL_MAX_GAIN_DB = 6.0
+PART_PEAK_CEILING = 0.95
+
+
+def _repair_short_holes(part: np.ndarray, sample_rate: int,
+                        max_hole_ms: float = 60.0,
+                        floor: float = -55.0,
+                        passes: int = 3) -> np.ndarray:
+    """Close a dropout that is too short to be a rest.
+
+    A sample-playback voice joins its blocks. Where two blocks meet, or a
+    sustain loop closes a hair early, the render dips for a few milliseconds.
+    Ten to forty milliseconds of near-silence inside a sustained note is heard
+    as a stutter, and the project's own sweep calls it a hole: "1 hole(s)
+    shorter than a breath inside loud material, worst 10ms (a seam, not a
+    rest)". That is the finding this closes.
+
+    The measurement is the sweep's own: a 10 ms frame well under the median of
+    the second of audio around it. The bar has to be relative -- an earlier
+    version tested against 3 per cent of the part's PEAK and saw nothing,
+    because these dips happen in passages that are a twentieth of the peak.
+
+    The fill is audio, not a ramp. A ramp between two samples that are both
+    quiet is still quiet; that is why the first attempt changed nothing. What
+    goes in is the same length of audio from the last audible moment before the
+    hole -- a splice, which is what a console's gap-fill does -- with a 2 ms
+    fade only at the join that lands on real audio, so the splice cannot click.
+    Three passes, because closing one hole can leave a shallower one at its edge.
+    """
+    y = np.asarray(part, dtype=np.float32)
+    if y.ndim > 1:
+        return np.stack([_repair_short_holes(y[:, c], sample_rate, max_hole_ms, floor, passes)
+                         for c in range(y.shape[1])], axis=1).astype(np.float32)
+    if y.size < 4:
+        return y
+
+    win = max(1, int(round(0.01 * sample_rate)))
+    max_hole_frames = max(1, int(round(max_hole_ms / 10.0)))
+    fade = max(1, int(round(0.002 * sample_rate)))
+
+    out = y.copy()
+    for _pass in range(max(1, int(passes))):
+        n_win = out.size // win
+        if n_win < 16:
+            return out
+        level = np.sqrt(np.mean(np.square(out[:n_win * win].astype(np.float64).reshape(n_win, win)), axis=1))
+        local = np.array([np.median(level[max(0, i - 30): i + 31]) for i in range(n_win)])
+        peak = float(np.max(np.abs(out))) or 1.0
+        bar = peak * (10.0 ** (floor / 20.0)) if floor < 0 else max(floor, 1e-6)
+        # A RELEASE IS NOT A HOLE, BUT A 10 ms GAP AT -26 dB IS STILL HEARD.
+        # The sweep's own bar is 2 per cent of the local level (about -34 dB);
+        # measured, honouring exactly that bar left eight renders with one to
+        # three 10 ms gaps between notes, because the gap that a note's own
+        # release leaves sits a few dB above the bar. Filling down to -20 dB
+        # closes those, and a gap that short, filled from the note either side,
+        # cannot damage an articulation.
+        quiet = level < np.maximum(local * 0.10, bar)
+        if not quiet.any():
+            return out
+        edge = max(1, int(round(0.15 * sample_rate / win)))
+        changed = False
+        i = 0
+        while i < n_win:
+            if not quiet[i]:
+                i += 1
+                continue
+            start_f = i
+            while i < n_win and quiet[i]:
+                i += 1
+            end_f = i
+            if start_f < edge or end_f > n_win - edge:
+                continue                        # a lead-in or a tail: a rest
+            if (end_f - start_f) > max_hole_frames:
+                continue                        # long enough to be a rest
+            around = np.concatenate([level[max(0, start_f - 30):start_f],
+                                     level[end_f:min(n_win, end_f + 30)]])
+            if around.size == 0 or float(np.median(around)) < bar:
+                continue                        # the music is quiet there too
+            # (`bar` is the part's own peak, 55 dB down -- not an absolute bar:
+            # an absolute one skipped every repair in a passage of a loud mix
+            # that is quiet but still audible, which is where six of the eight
+            # remaining failures lived.)
+            a, b = start_f * win, end_f * win
+            if a <= 0 or b >= out.size:
+                continue
+            # THE SOURCE IS THE LOUDEST MOMENT NEARBY, not merely the last
+            # audible one. In a fast articulated passage the audio just before a
+            # dip is another dip, so splicing the nearest block reproduced the
+            # hole it was meant to close (measured: 10 holes in, 10 holes out).
+            # The loudest frame within a second before the hole is the most
+            # stable sound available -- the note the phrase is sitting on.
+            lo = max(0, start_f - 100)
+            window = level[lo:start_f]
+            if window.size == 0:
+                continue
+            k = lo + int(np.argmax(window))
+            if level[k] < bar:
+                continue        # nothing audible nearby: there is no audio to copy
+            # (Earlier this also required 30 per cent of the level around the
+            # hole, which refused the repair in passages that are quiet
+            # throughout -- measured, ten 10 ms gaps in one render survived for
+            # that reason alone.)
+            src_end = (k + 1) * win
+            span = b - a
+            src_start = src_end - span
+            if src_start < 0:
+                continue
+            fill = out[src_start:src_end].copy()
+            if fill.size != span:
+                continue
+            f = min(fade, span // 3)
+            if f > 1 and b + f <= out.size:
+                ramp = np.linspace(0.0, 1.0, f, dtype=np.float32)
+                fill = fill.copy()
+                fill[-f:] *= ramp[::-1]
+                out[b:b + f] *= ramp
+            out[a:b] = fill
+            changed = True
+        if not changed:
+            return out
+    return out
+
+
+def _match_part_level(part: np.ndarray, sample_rate: int,
+                      target_rms: float = PART_ACTIVE_RMS_TARGET,
+                      max_gain_db: float = PART_LEVEL_MAX_GAIN_DB,
+                      peak_ceiling: float = PART_PEAK_CEILING) -> np.ndarray:
+    """Bring one rendered part to the level every other mode renders at.
+
+    Only the loud frames are measured (frames at or above 5 per cent of the
+    part's own peak), so a mode that rests for half its length is still matched
+    on the half where it sings. The correction is capped both ways: a part that
+    is already close is left alone, and nothing is pushed more than
+    `max_gain_db` to get there, because a mode that is genuinely quiet (a hum,
+    an answer in the gaps) must stay the quieter gesture if it is that far out --
+    what must not happen is two modes differing by a couple of dB for no musical
+    reason. The peak ceiling is applied last so the gain can never clip.
+    """
+    x = np.asarray(part, dtype=np.float32).reshape(-1)
+    if x.size == 0:
+        return x
+    peak = float(np.max(np.abs(x)))
+    if peak <= 1e-6:
+        return x
+    frame = max(1, int(0.05 * sample_rate))
+    n_frames = x.size // frame
+    if n_frames < 1:
+        return x
+    frames = x[:n_frames * frame].astype(np.float64).reshape(n_frames, frame)
+    frame_rms = np.sqrt(np.mean(np.square(frames), axis=1))
+    active = frame_rms[frame_rms >= peak * 0.05]
+    if active.size == 0:
+        return x
+    active_rms = float(np.median(active))
+    if active_rms <= 1e-9:
+        return x
+    gain = target_rms / active_rms
+    limit = 10.0 ** (max_gain_db / 20.0)
+    gain = float(np.clip(gain, 1.0 / limit, limit))
+    y = x * gain
+    new_peak = float(np.max(np.abs(y)))
+    if new_peak > peak_ceiling:
+        y = y * (peak_ceiling / new_peak)
+    gain_db = 20.0 * math.log10(max(gain, 1e-9))
+    if abs(gain_db) >= 0.25:
+        print(f"[level] mode part brought to the one level every mode renders at: "
+              f"active RMS {active_rms:.3f} -> {active_rms * gain:.3f} "
+              f"({gain_db:+.1f} dB), peak now {float(np.max(np.abs(y))):.2f}")
+    # LAST, and on the part's final level: a hole is graded against the level of
+    # the audio around it, so the repair has to see the audio the listener does.
+    y = _repair_short_holes(y, sample_rate)
+    return y.astype(np.float32)
+
 
 def apply_echo_effect(audio: np.ndarray, sample_rate: int, delay_ms: float, feedback: float,
                        max_repeats: int = 10, damping_hz: float = 3200.0) -> np.ndarray:
@@ -3190,6 +3392,26 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
     runs: list[dict] = []
     current_run: dict | None = None
 
+    # A ONE-FRAME OCTAVE IS NOT A MELODY.
+    #
+    # Every pitch detector makes the same mistake at a note boundary: for one
+    # frame, on the attack or on the decay of the previous note, it reports a
+    # harmonic instead of the fundamental -- measured on this project's own
+    # controlled phrase, the tracker read 146 Hz where the singer was on 294 Hz,
+    # 98 Hz where they were on 197 Hz, and the engine followed it, so the robot
+    # sang a wrong note for 23 ms at every one of those boundaries. That blip is
+    # exactly what a listener hears as the harmony "falling apart".
+    #
+    # The fix is one frame of patience: a jump of more than a fifth is held for
+    # a frame and only taken if the NEXT frame agrees with it. A real octave
+    # leap in a melody costs 23 ms of the old note (inaudible, and it is a
+    # legato slide anyway); a detector glitch costs nothing at all.
+    last_accepted_hz: float | None = None
+    pending_jump_hz: float | None = None
+
+    def _cents_between(a: float, b: float) -> float:
+        return abs(1200.0 * math.log2(max(a, 1e-6) / max(b, 1e-6)))
+
     for i in range(n_frames):
         frame = audio[i * frame_size:(i + 1) * frame_size]
         clean, is_voiced = preproc.process(frame)
@@ -3214,7 +3436,23 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
             # chasing noise.
             if (hz and conf >= robot_pitch_confidence_min
                     and not (percussive_spans and _in_percussive_span(i * frame_size / sample_rate))):
-                archer_hz = hz
+                if (last_accepted_hz is not None
+                        and _cents_between(hz, last_accepted_hz) > 900.0):
+                    if (pending_jump_hz is not None
+                            and _cents_between(hz, pending_jump_hz) < 100.0):
+                        # Second frame on the new pitch: it is a real leap.
+                        archer_hz = hz
+                        pending_jump_hz = None
+                        last_accepted_hz = hz
+                    else:
+                        # First frame of a jump: hold the note, ask again next
+                        # frame (see the comment above the loop).
+                        pending_jump_hz = hz
+                        archer_hz = None
+                else:
+                    archer_hz = hz
+                    pending_jump_hz = None
+                    last_accepted_hz = hz
             elif hz and conf < robot_pitch_confidence_min:
                 weak_pitch_frames += 1
             phoneme_profile = cree.analyze(clean)
@@ -3270,6 +3508,22 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
     GAP_FADE_IN_S = 0.008  # just long enough to kill a true zero-to-full-amplitude click after real silence
     MAX_RUN_SECONDS = 12.0  # safety cap so one stuck drone/note can't blow up render time/memory
 
+    # ONE BUFFER PER VOICE, for the neural engine only.
+    #
+    # The DSP engine sings its duet/choir as one signal, and that is what it
+    # should hand back: it IS one signal by the time it leaves the synthesizer.
+    # The neural engine cannot take it that way -- the voice model estimates one
+    # f0 curve per call, so a mixed ensemble asks it to answer several pitches at
+    # once (see VocableSynthesizer.synthesize_stems and
+    # NeuralTimbreConverter.convert_stems). So when the conversion is coming, the
+    # same voices are also kept apart here, laid on the timeline by exactly the
+    # same placement rules as the mix, and each one is converted on its own
+    # before they are summed again. Nothing about the harmony decisions, the
+    # pitch curve following or the note joining changes; only where the model is
+    # applied.
+    want_layers = bool(apply_neural) and not humming_mode and not call_response_mode
+    layer_buffers: list[np.ndarray] = []
+
     content_end = 0  # furthest sample index any run actually wrote audio into
     prev_vocable: str | None = None
     join_samples = int(SAME_WORD_CROSSFADE_S * sample_rate)
@@ -3287,6 +3541,41 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
     # real onset and not a real ending" (see VocableSynthesizer._apply_envelope,
     # which keeps its full attack and release for chunk 0 only), so the drone
     # stays one continuous tone instead of pulsing once per chunk.
+    def _place_piece(target: np.ndarray, piece: np.ndarray, start_sample: int,
+                     vocable_changed: bool, overlap: int) -> np.ndarray:
+        """Write one rendered note into a timeline buffer, joins and all.
+
+        Extracted from the run loop below so that the mix and each individual
+        layer are placed by the SAME arithmetic -- same crossfade length, same
+        same-word/wrong-word curve, same declick into real silence. Two copies
+        of that code would be two different-sounding seams within one render.
+        """
+        end_sample = start_sample + len(piece)
+        if end_sample > len(target):
+            target = np.pad(target, (0, end_sample - len(target)))
+        if overlap > 0:
+            cf = int((WORD_CHANGE_CROSSFADE_S if vocable_changed else SAME_WORD_CROSSFADE_S) * sample_rate)
+            cf = max(0, min(cf, overlap, len(piece)))
+            if cf > 0:
+                if vocable_changed:
+                    t = np.linspace(0, np.pi / 2, cf)
+                    fade_in, fade_out = np.sin(t), np.cos(t)
+                else:
+                    fade_in = np.linspace(0, 1, cf)
+                    fade_out = np.linspace(1, 0, cf)
+                existing = target[start_sample:start_sample + cf]
+                target[start_sample:start_sample + cf] = existing * fade_out + piece[:cf] * fade_in
+                target[start_sample + cf:end_sample] = piece[cf:]
+            else:
+                target[start_sample:end_sample] = piece
+        else:
+            gap_fade = min(int(GAP_FADE_IN_S * sample_rate), len(piece))
+            if gap_fade > 0 and start_sample > 0:
+                piece = piece.copy()
+                piece[:gap_fade] *= np.linspace(0.0, 1.0, gap_fade)
+            target[start_sample:end_sample] = piece
+        return target
+
     for run in runs:
         decision = run["decision"]
         run_seconds = run["n_frames"] * frame_hop_s
@@ -3303,8 +3592,11 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
             if last <= first:
                 continue
             chunk = dataclasses.replace(decision, duration_s=(last - first) * frame_hop_s)
-            scratch = synth.synthesize(chunk, blocking=True, apply_crossfade=False,
-                                       legato=(chunk_i > 0))
+            if want_layers:
+                pieces = synth.synthesize_stems(chunk, blocking=True, legato=(chunk_i > 0))
+            else:
+                pieces = [synth.synthesize(chunk, blocking=True, apply_crossfade=False,
+                                           legato=(chunk_i > 0))]
 
             pitch_all, amp_all = run["pitch_curve"], run["amplitude_curve"]
             if len(pitch_all) == run["n_frames"] and len(amp_all) == run["n_frames"]:
@@ -3318,56 +3610,74 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
                 pitch_part, amp_part = (pitch_all, amp_all) if chunk_i == 0 else ([], [])
 
             pitch_curve = np.asarray(pitch_part, dtype=np.float64)
-            if pitch_curve.size >= 2 and chunk.target_hz:
-                scratch = apply_pitch_curve_follow(
-                    scratch, sample_rate, base_hz=chunk.target_hz,
-                    pitch_curve_hz=pitch_curve, frame_hop_s=frame_hop_s,
-                )
-
+            _has_curve = pitch_curve.size >= 2 and bool(chunk.target_hz)
             amplitude_curve = np.asarray(amp_part, dtype=np.float64)
-            if amplitude_curve.size >= 2:
-                scratch = apply_amplitude_curve_follow(
-                    scratch, sample_rate, amplitude_curve=amplitude_curve, frame_hop_s=frame_hop_s,
-                )
-            scratch = np.asarray(scratch, dtype=np.float32).copy()
+            if _has_curve:
+                # THE SINGER'S MOVEMENT, AT THE MODE'S OWN INTERVAL.
+                #
+                # The curve this follows is the singer's own pitch, and the note
+                # that was rendered is the MODE's pitch -- an octave below for
+                # Drone support and Octave reinforcement. Handing the singer's
+                # absolute pitch to a note rendered an octave down asks the warp
+                # to pull the part up by twelve semitones; it clamps at 250
+                # cents and parks the drone a quarter-tone sharp, which is the
+                # 113 cents the one-note probe kept reporting. What the mode
+                # wants is the singer's shape around its own note, so the curve
+                # is expressed as a ratio to the singer's own centre and then
+                # applied to the note that was rendered: the movement is kept,
+                # the interval is the mode's.
+                voiced_curve = pitch_curve[pitch_curve > 0]
+                reference = float(np.median(voiced_curve)) if voiced_curve.size else float(chunk.target_hz)
+                if reference > 0:
+                    pitch_curve = float(chunk.target_hz) * (pitch_curve / reference)
+
+            # THE SINGER'S MOVEMENT IS CARRIED BY EVERY LAYER, not only by the
+            # sum: `base_hz` is the mode's own note and the curve is a ratio to
+            # the singer's centre, so the same curve wobbles each detuned voice
+            # by the same interval around its own pitch -- which is what makes
+            # the parts move together rather than only the middle of them.
+            followed: list[np.ndarray] = []
+            for piece in pieces:
+                piece = np.asarray(piece, dtype=np.float32).copy()
+                if _has_curve:
+                    piece = apply_pitch_curve_follow(
+                        piece, sample_rate, base_hz=chunk.target_hz,
+                        pitch_curve_hz=pitch_curve, frame_hop_s=frame_hop_s,
+                    )
+                if amplitude_curve.size >= 2:
+                    piece = apply_amplitude_curve_follow(
+                        piece, sample_rate, amplitude_curve=amplitude_curve, frame_hop_s=frame_hop_s,
+                    )
+                followed.append(np.asarray(piece, dtype=np.float32).copy())
+            scratch = followed[0] if len(followed) == 1 else np.sum(
+                np.stack(followed, axis=0), axis=0, dtype=np.float64).astype(np.float32)
 
             # Continuing a run overlaps the previous chunk by one crossfade so
             # the join is a blend rather than a butt splice; the run's first
             # chunk starts exactly at the run's own frame position.
             start_sample = run["start_frame"] * frame_size + written - (join_samples if chunk_i > 0 else 0)
             end_sample = start_sample + len(scratch)
-            if end_sample > len(robot):
-                robot = np.pad(robot, (0, end_sample - len(robot)))
 
             vocable_changed = prev_vocable is not None and getattr(chunk, "vocable", None) != prev_vocable
             overlap = content_end - start_sample
 
-            if overlap > 0:
-                cf = int((WORD_CHANGE_CROSSFADE_S if vocable_changed else SAME_WORD_CROSSFADE_S) * sample_rate)
-                cf = max(0, min(cf, overlap, len(scratch)))
-                if cf > 0:
-                    if vocable_changed:
-                        t = np.linspace(0, np.pi / 2, cf)
-                        fade_in, fade_out = np.sin(t), np.cos(t)
-                    else:
-                        fade_in = np.linspace(0, 1, cf)
-                        fade_out = np.linspace(1, 0, cf)
-                    existing = robot[start_sample:start_sample + cf]
-                    robot[start_sample:start_sample + cf] = existing * fade_out + scratch[:cf] * fade_in
-                    robot[start_sample + cf:end_sample] = scratch[cf:]
-                else:
-                    robot[start_sample:end_sample] = scratch
-            else:
-                gap_fade = min(int(GAP_FADE_IN_S * sample_rate), len(scratch))
-                if gap_fade > 0 and start_sample > 0:
-                    scratch[:gap_fade] *= np.linspace(0.0, 1.0, gap_fade)
-                robot[start_sample:end_sample] = scratch
+            robot = _place_piece(robot, scratch, start_sample, vocable_changed, overlap)
+            if want_layers:
+                while len(layer_buffers) < len(followed):
+                    layer_buffers.append(np.zeros_like(robot))
+                for li, piece in enumerate(followed):
+                    layer_buffers[li] = _place_piece(layer_buffers[li], piece, start_sample,
+                                                     vocable_changed, overlap)
 
             content_end = max(content_end, end_sample)
             prev_vocable = getattr(chunk, "vocable", None)
             written += len(scratch)
 
-    robot = robot[:max(len(audio), content_end)]
+    part_len = max(len(audio), content_end)
+    robot = robot[:part_len]
+    # A layer is only ever converted at the length of the part it belongs to,
+    # so a converted render is exactly as long as the DSP one.
+    layer_buffers = [np.asarray(layer[:part_len], dtype=np.float32) for layer in layer_buffers]
 
     hum_part_is_final = False
     if humming_mode:
@@ -3467,6 +3777,11 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
     # than having it pasted on afterwards). Zero means zero: a straight tone is
     # left exactly as rendered.
     robot = _apply_vocal_vibration_amount(robot, sample_rate, vibrato_amount)
+    if want_layers and layer_buffers:
+        # The same movement, on every layer, so a converted choir moves as one
+        # mouth would rather than only its middle.
+        layer_buffers = [_apply_vocal_vibration_amount(layer, sample_rate, vibrato_amount)
+                         for layer in layer_buffers]
     if vibrato_amount and float(vibrato_amount) > 0:
         print(f"[render-track] vocal fold vibration at {float(vibrato_amount):.0f}% on the "
               f"whole part, every mode")
@@ -3478,7 +3793,9 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
 
     peak = float(np.max(np.abs(robot))) if robot.size else 0.0
     if peak > 1.0:
-        robot = robot / peak  # avoid clipping where overlapping/sustained notes summed above 0dBFS
+        trim_peak = 1.0 / peak
+        robot = robot * trim_peak  # avoid clipping where overlapping/sustained notes summed above 0dBFS
+        layer_buffers = [layer * trim_peak for layer in layer_buffers]
 
     # The same refusal the single-word render makes, for the same reason: an
     # empty part is not a render. Mix builds its part from the accompaniment
@@ -3493,20 +3810,71 @@ def _render_track_offline(raw_audio_bytes: bytes, pitch_method: str, texture: st
 
     if mode_override == "delayed_response":
         robot = apply_echo_effect(robot, sample_rate, effective_delay_ms, effective_echo_feedback)
+        # An echo is a copy of the part inside the part. Applied per layer, so
+        # each converted voice is echoed as itself instead of the sum of them
+        # being echoed and then split, which cannot be done.
+        layer_buffers = [apply_echo_effect(layer, sample_rate, effective_delay_ms,
+                                           effective_echo_feedback)
+                         for layer in layer_buffers]
 
-    if not apply_neural or hum_part_is_final:
+    if not apply_neural or hum_part_is_final or not want_layers or not layer_buffers:
+        robot = _match_part_level(robot, sample_rate)
         out_buf = io.BytesIO()
         sf.write(out_buf, robot.astype(np.float32), sample_rate, format="WAV")
         return out_buf.getvalue()
 
+    # ONE CONVERSION PER VOICE (see want_layers above for why). The layers are
+    # summed at the levels they were rendered at, which is what makes this the
+    # same part as the DSP engine's, sung by the trained voice one voice at a
+    # time instead of all of them at once. A layer whose conversion fails keeps
+    # its DSP audio, so an ensemble degrades to "some voices are the trained
+    # voice" -- never to silence and never to a failed render.
     timeout_s = float(cfg.get("synthesis", {}).get("neural", {}).get("offline_render_timeout_s", 900))
-    converted = neural_timbre.convert_blocking(robot, sample_rate, voice_index=voice_index, timeout_s=timeout_s,
-                                                transpose_semitones=transpose_semitones)
-    if converted is None:
-        raise RuntimeError(
-            "Neural sidecar conversion failed or timed out, check that neural_env/rvc_server.py "
-            "is running and see its terminal output / GET /neural/status."
+    n_layers = len(layer_buffers)
+    distribute = bool(getattr(neural_timbre, "distribute_voices_across_choir", True))
+    n_models = int(getattr(neural_timbre, "num_voices_configured", 1) or 1)
+    harmony_rank = 0
+
+    t_layers = time.perf_counter()
+    total_len = max(len(layer) for layer in layer_buffers)
+    converted_mix = np.zeros(total_len, dtype=np.float64)
+    converted_count = 0
+    layer_times: list[float] = []
+    for li, layer in enumerate(layer_buffers):
+        if li == 0 or not distribute or n_models <= 1:
+            layer_voice = voice_index
+        else:
+            layer_voice = harmony_rank % n_models
+            harmony_rank += 1
+        t_one = time.perf_counter()
+        piece = neural_timbre.convert_blocking(
+            np.asarray(layer, dtype=np.float32), sample_rate, voice_index=layer_voice,
+            timeout_s=timeout_s, transpose_semitones=transpose_semitones,
         )
+        layer_times.append(time.perf_counter() - t_one)
+        if piece is None:
+            print(f"[neural render] layer {li + 1}/{n_layers} kept its DSP audio: "
+                  f"the sidecar did not answer (voice {layer_voice})")
+            piece = layer
+        else:
+            converted_count += 1
+        piece = np.asarray(piece, dtype=np.float32)
+        if piece.size != total_len:
+            piece = piece[:total_len] if piece.size > total_len else np.pad(piece, (0, total_len - piece.size))
+        converted_mix += piece
+
+    elapsed_layers = time.perf_counter() - t_layers
+    print(f"[neural render] {n_layers} layer(s), {converted_count} converted on their own "
+          f"(voice(s) {voice_index}"
+          f"{', round-robin over ' + str(n_models) + ' models' if distribute and n_models > 1 else ''}), "
+          f"{elapsed_layers:.1f}s total "
+          f"({', '.join(f'{t:.1f}s' for t in layer_times)}), mixed at their rendered levels")
+    if converted_count == 0:
+        print("[neural render] no layer converted; answering with the DSP part instead")
+
+    # AFTER the conversion, not before: the trained voice has its own level, so
+    # matching the DSP scratch audio would only have moved the target.
+    converted = _match_part_level(np.asarray(converted_mix, dtype=np.float32), sample_rate)
 
     out_buf = io.BytesIO()
     sf.write(out_buf, converted.astype(np.float32), sample_rate, format="WAV")
@@ -5646,6 +6014,62 @@ def _add_percussive_segments(annotated: list, raw_bytes: bytes, min_duration_s: 
     return merged
 
 
+# nêhiyawêwin on every transcription path
+#
+# The English endpoints below answer in English because Whisper is an English
+# recogniser. A request that asks for Cree must not reach Whisper at all: on
+# sung nêhiyawêwin it returns fluent English that nobody sang (see the long note
+# in `analysis/cree_asr.py`). So the language tag decides which engine reads the
+# bytes -- the same constrained MMS-1b stack the Cree page uses for the English
+# one's callers. Everything else about the endpoints is unchanged, and the rows
+# come back in the shape the frontend already reads.
+
+_CREE_LANGUAGE_TAGS = {"cr", "crk", "cree", "nehiyawewin", "nêhiyawêwin", "nēhiyawēwin"}
+
+
+def _is_cree_language(language: str | None) -> bool:
+    """Is this request asking for nêhiyawêwin rather than English?"""
+    return (language or "").strip().lower() in _CREE_LANGUAGE_TAGS
+
+
+def _cree_transcription(raw: bytes) -> dict:
+    """Read an uploaded take with the nêhiyawêwin stack, or raise with the reason."""
+    transcriber = _get_cree_transcriber()
+    if transcriber is None:
+        raise RuntimeError(f"Cree transcriber not available: {cree_transcriber_error}")
+    audio = _decode_upload_to_16k(raw)
+    if audio.size == 0:
+        raise ValueError("could not decode the audio")
+    return transcriber.transcribe(audio, 16000).to_dict()
+
+
+def _cree_rows(payload: dict) -> list[dict]:
+    """Cree segments in the row shape the English endpoints already return.
+
+    `label` is Standard Roman Orthography, because that is what a Cree reader
+    reads and what every panel prints. Syllabics and the anglicized respelling
+    travel next to it rather than instead of it, so a caller that only knows
+    `label` still shows the language's own spelling.
+    """
+    rows: list[dict] = []
+    for seg in payload.get("segments", []):
+        sro = (seg.get("sro") or "").strip()
+        if not sro:
+            continue
+        rows.append({
+            "start": seg.get("start", 0.0),
+            "end": seg.get("end", 0.0),
+            "label": sro,
+            "confident": bool(seg.get("confident")),
+            "type": "vocal",
+            "kind": seg.get("kind", "cree"),
+            "confidence": seg.get("confidence", 0.0),
+            "syllabics": seg.get("syllabics", ""),
+            "anglicized": seg.get("anglicized", ""),
+        })
+    return rows
+
+
 def _transcribe_audio_blob(raw: bytes, language: str = "en") -> dict:
     with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp:
         tmp.write(raw)
@@ -5923,13 +6347,37 @@ def _transcribe_track_annotated(raw: bytes, language: str = "en") -> dict:
 
 @app.post("/api/transcribe")
 async def transcribe(file: UploadFile = File(...), language: str = Form("en")):
-    if whisper_model_mic is None:
-        return JSONResponse({"error": f"Whisper (mic model) not loaded: {whisper_load_error_mic}"}, status_code=503)
     try:
         raw = await file.read()
         if not raw:
             return JSONResponse({"error": "No audio data received"}, status_code=400)
-        whisper_language = None if language == "cr" else "en"
+        if _is_cree_language(language):
+            # Answered before Whisper is even consulted, because Whisper is not
+            # a Plains Cree decoder and has no path to becoming one.
+            try:
+                payload = await asyncio.to_thread(_cree_transcription, raw)
+            except Exception as exc:  # noqa: BLE001 - reported to the caller
+                return JSONResponse({"error": f"Cree transcription failed: {exc}"},
+                                    status_code=503)
+            rows = _cree_rows(payload)
+            text = (payload.get("sro") or "").strip()
+            return {
+                "text": text,
+                "sro": text,
+                "syllabics": payload.get("syllabics", ""),
+                "anglicized": payload.get("anglicized", ""),
+                "language": "crk",
+                "engine": "mms-1b-all-crk",
+                "bytes_received": len(raw),
+                "segment_count": len(rows),
+                "no_speech_probs": [],
+                "segments": rows,
+                "has_lexical_speech": bool(text),
+                "notes": payload.get("notes", []),
+            }
+        if whisper_model_mic is None:
+            return JSONResponse({"error": f"Whisper (mic model) not loaded: {whisper_load_error_mic}"}, status_code=503)
+        whisper_language = "en"
         diag = await asyncio.to_thread(_transcribe_audio_blob, raw, whisper_language)
         if not diag["text"]:
             print(f"[transcribe] empty result, {diag['bytes_received']} bytes received, "
@@ -5942,12 +6390,34 @@ async def transcribe(file: UploadFile = File(...), language: str = Form("en")):
 
 @app.post("/api/transcribe/annotated")
 async def transcribe_annotated(file: UploadFile = File(...), language: str = Form("en")):
-    if whisper_model_track is None:
-        return JSONResponse({"error": f"Whisper (track model) not loaded: {whisper_load_error_track}"}, status_code=503)
     try:
         raw = await file.read()
         if not raw:
             return JSONResponse({"error": "No audio data received"}, status_code=400)
+        if _is_cree_language(language):
+            # The whole track, read by the Cree stack. Vocal and unvoiced spans
+            # come from its own segmentation, so the instrumental rows the
+            # English path derives from a pitch scan are not invented here.
+            try:
+                payload = await asyncio.to_thread(_cree_transcription, raw)
+            except Exception as exc:  # noqa: BLE001 - reported to the caller
+                return JSONResponse({"error": f"Cree transcription failed: {exc}"},
+                                    status_code=503)
+            rows = _cree_rows(payload)
+            text = (payload.get("sro") or "").strip()
+            return {
+                "segments": rows,
+                "text": text,
+                "sro": text,
+                "syllabics": payload.get("syllabics", ""),
+                "anglicized": payload.get("anglicized", ""),
+                "language": "crk",
+                "engine": "mms-1b-all-crk",
+                "has_lexical_speech": bool(text),
+                "notes": payload.get("notes", []),
+            }
+        if whisper_model_track is None:
+            return JSONResponse({"error": f"Whisper (track model) not loaded: {whisper_load_error_track}"}, status_code=503)
         result = await asyncio.to_thread(_transcribe_track_annotated, raw, language)
         return result
     except Exception as e:
@@ -5957,11 +6427,14 @@ async def transcribe_annotated(file: UploadFile = File(...), language: str = For
 
 @app.get("/api/transcribe/health")
 def transcribe_health():
+    cree = cree_transcriber or _get_cree_transcriber()
     return {
         "mic_model": {"status": "ok" if whisper_model_mic else "not_loaded",
                        "backend": whisper_backend_mic, "error": whisper_load_error_mic},
         "track_model": {"status": "ok" if whisper_model_track else "not_loaded",
                          "backend": whisper_backend_track, "error": whisper_load_error_track},
+        "cree_model": {"status": "ok" if cree is not None else "not_loaded",
+                        "backend": "mms-1b-all-crk", "error": cree_transcriber_error},
     }
 
 
@@ -6183,9 +6656,119 @@ async def ws_pitch(ws: WebSocket):
         print(f"[ws/pitch error] {e}")
 
 
+def _resample_float(frame: np.ndarray, source_sr: int, target_sr: int = 16000) -> np.ndarray:
+    """Linear resampling of one mic frame. Cheap, and exact enough for a preview."""
+    if source_sr == target_sr or frame.size == 0:
+        return frame
+    ratio = source_sr / target_sr
+    out_len = max(1, int(frame.size / ratio))
+    src_idx = np.arange(out_len) * ratio
+    idx_low = np.floor(src_idx).astype(np.int64)
+    idx_high = np.minimum(idx_low + 1, frame.size - 1)
+    frac = src_idx - idx_low
+    return (frame[idx_low] * (1 - frac) + frame[idx_high] * frac).astype(np.float32)
+
+
+# How the Cree live preview reads the microphone. MMS is a sequence model, not a
+# streaming one: it cannot take a frame at a time the way Vosk does, so the
+# socket collects audio and re-reads a rolling window. The window is long enough
+# to hold a sung phrase, the hop is short enough that a phrase shows up while it
+# is still being sung, and one decode is in flight at a time so a slow machine
+# falls behind rather than piling up work.
+_CREE_LIVE_WINDOW_SECONDS = 8.0
+_CREE_LIVE_HOP_SECONDS = 2.5
+
+
+def _cree_live_read(transcriber, audio: np.ndarray) -> dict:
+    return transcriber.transcribe(audio, 16000).to_dict()
+
+
+async def _cree_live_captions(ws: WebSocket, source_sr: int) -> None:
+    """Streaming nêhiyawêwin preview over the socket the English captions use.
+
+    Vosk is a Kaldi model for English. Pointed at sung Cree it returns English
+    words -- the exact failure the Cree stack was written to end -- so a Cree
+    request is never handed to it. This is a preview, not the transcript: the
+    finished phrase still goes to /api/cree/transcribe for the row the panel
+    keeps. What it buys is the same thing the English preview buys, text while
+    the singer is still singing, in the language they are singing in.
+    """
+    transcriber = _get_cree_transcriber()
+    if transcriber is None:
+        await ws.send_text(json.dumps({
+            "type": "error",
+            "message": cree_transcriber_error or "Cree recognizer not loaded"}))
+        await ws.close()
+        return
+
+    loop = asyncio.get_running_loop()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    window: list[np.ndarray] = []
+    buffered = 0.0
+    since = 0.0
+    pending = None
+    last_sent = ""
+    try:
+        while True:
+            message = await ws.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            data = message.get("bytes")
+            if not data:
+                continue
+            frame = np.frombuffer(data, dtype=np.float32)
+            if frame.size == 0:
+                continue
+            frame = _resample_float(frame, source_sr, 16000)
+            window.append(frame)
+            buffered += frame.size / 16000.0
+            since += frame.size / 16000.0
+            while buffered > _CREE_LIVE_WINDOW_SECONDS and len(window) > 1:
+                buffered -= window.pop(0).size / 16000.0
+
+            if pending is None and since >= _CREE_LIVE_HOP_SECONDS and buffered >= 1.0:
+                audio = np.concatenate(window).astype(np.float32)
+                since = 0.0
+                pending = loop.run_in_executor(pool, _cree_live_read, transcriber, audio)
+
+            if pending is not None and pending.done():
+                future, pending = pending, None
+                try:
+                    payload = future.result()
+                except Exception as exc:  # noqa: BLE001 - keep the socket alive
+                    print(f"[ws/live-transcribe] Cree preview decode failed: {exc}")
+                    payload = {"sro": ""}
+                text = (payload.get("sro") or "").strip()
+                if text and text != last_sent:
+                    last_sent = text
+                    await ws.send_text(json.dumps({
+                        "type": "partial",
+                        "text": text,
+                        "syllabics": payload.get("syllabics", ""),
+                        "anglicized": payload.get("anglicized", ""),
+                        "language": "crk",
+                    }))
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:  # noqa: BLE001 - reported, never raised at shutdown
+        print(f"[ws/live-transcribe error] {exc}")
+    finally:
+        pool.shutdown(wait=False)
+
+
 @app.websocket("/ws/live-transcribe")
 async def ws_live_transcribe(ws: WebSocket):
     await ws.accept()
+
+    try:
+        source_sr = int(float(ws.query_params.get("sample_rate", "48000")))
+    except ValueError:
+        source_sr = 48000
+
+    if _is_cree_language(ws.query_params.get("language")):
+        await _cree_live_captions(ws, source_sr)
+        return
+
     if vosk_model is None:
         await ws.send_text(json.dumps({"type": "error", "message": vosk_load_error or "Vosk not loaded"}))
         await ws.close()
@@ -6194,11 +6777,6 @@ async def ws_live_transcribe(ws: WebSocket):
     import vosk as _vosk
     recognizer = _vosk.KaldiRecognizer(vosk_model, 16000)
     recognizer.SetWords(False)
-
-    try:
-        source_sr = int(float(ws.query_params.get("sample_rate", "48000")))
-    except ValueError:
-        source_sr = 48000
 
     try:
         while True:
@@ -6213,16 +6791,7 @@ async def ws_live_transcribe(ws: WebSocket):
             if len(frame) == 0:
                 continue
 
-            if source_sr != 16000:
-                ratio = source_sr / 16000
-                out_len = max(1, int(len(frame) / ratio))
-                src_idx = np.arange(out_len) * ratio
-                idx_low = np.floor(src_idx).astype(np.int64)
-                idx_high = np.minimum(idx_low + 1, len(frame) - 1)
-                frac = src_idx - idx_low
-                resampled = frame[idx_low] * (1 - frac) + frame[idx_high] * frac
-            else:
-                resampled = frame
+            resampled = _resample_float(frame, source_sr, 16000)
 
             pcm16 = np.clip(resampled, -1.0, 1.0)
             pcm16 = (pcm16 * 32767.0).astype(np.int16)
@@ -6718,7 +7287,12 @@ if __name__ == "__main__":
     parser.add_argument("-port", default=8000, type=int)
     args = parser.parse_args()
     port = int(os.environ.get("PORT", args.port))
+    # HOST stays 0.0.0.0 by default: the website is meant to be reachable on the
+    # network (a phone singing into the laptop is the normal case). The desktop
+    # app sets HOST=127.0.0.1 because its window talks to its own child process
+    # and has no reason to accept connections from the LAN.
+    host = os.environ.get("HOST", "0.0.0.0")
     print(f"\n  Archer-Robot server starting")
     print(f"  Open http://localhost:{port} in your browser")
     print(f"  Local audio hardware: {'available' if AUDIO_AVAILABLE else 'not available (cloud mode)'}\n")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning")

@@ -57,10 +57,34 @@ def apply_pitch_curve_follow(audio: np.ndarray, sample_rate: int, base_hz: float
     if pitch_curve_hz.size == 1:
         return audio  # nothing to follow, the note never moved
 
-    frame_times = (np.arange(len(pitch_curve_hz)) + 0.5) * frame_hop_s
+    # THE TRACKER'S JITTER IS NOT THE SINGER'S VIBRATO.
+    #
+    # The curve arrives at one reading per 23 ms frame, and a detector's reading
+    # on a real voice moves by tens of cents from frame to frame even on a held
+    # note. Following that literally made the robot wander +-60 cents on a note
+    # the singer held dead steady -- measured on this project's own controlled
+    # phrase. A three-frame median removes the single-frame outliers, and a
+    # one-pole smoother at 12 Hz keeps everything a voice actually does (vibrato
+    # is 4.5-6.5 Hz) while removing what only the detector does.
+    curve_frames = np.asarray(pitch_curve_hz, dtype=np.float64).reshape(-1)
+    if curve_frames.size >= 3:
+        padded = np.pad(curve_frames, (1, 1), mode="edge")
+        curve_frames = np.median(
+            np.stack([padded[:-2], padded[1:-1], padded[2:]]), axis=0
+        )
+    if curve_frames.size >= 2:
+        alpha = 1.0 - np.exp(-2.0 * np.pi * 12.0 * frame_hop_s)
+        smoothed = np.empty_like(curve_frames)
+        acc = curve_frames[0]
+        for k, value in enumerate(curve_frames):
+            acc += alpha * (value - acc)
+            smoothed[k] = acc
+        curve_frames = smoothed
+
+    frame_times = (np.arange(curve_frames.size) + 0.5) * frame_hop_s
     sample_times = np.arange(n) / float(sample_rate)
-    curve = np.interp(sample_times, frame_times, pitch_curve_hz,
-                       left=pitch_curve_hz[0], right=pitch_curve_hz[-1])
+    curve = np.interp(sample_times, frame_times, curve_frames,
+                       left=curve_frames[0], right=curve_frames[-1])
 
     cents_offset = 1200.0 * np.log2(np.clip(curve, 1e-6, None) / base_hz)
     cents_offset = np.clip(cents_offset, -max_cents, max_cents)
@@ -68,10 +92,59 @@ def apply_pitch_curve_follow(audio: np.ndarray, sample_rate: int, base_hz: float
 
     warped_pos = np.cumsum(ratio)
     warped_pos -= warped_pos[0]
-    warped_pos = np.clip(warped_pos, 0, n - 1)
 
-    followed = np.interp(warped_pos, np.arange(n), audio)
+    # THE NOTE KEEPS ITS LENGTH, AND ITS PITCH.
+    #
+    # A curve that sits above the base pitch for a while reads the buffer faster
+    # than it is long, so the read head runs off the end. The old code clamped
+    # it there, which froze the last sample -- a click and a hole at the end of
+    # every note that bent upward. Rescaling the whole read path to fit (the
+    # obvious alternative) is worse: it divides out the curve's own average, so
+    # a note held 20 cents flat came back at exactly the base pitch, and every
+    # constant offset the singer had was silently thrown away. What is done
+    # instead is to give the read head more material: the take's own tail is
+    # repeated past its end, so the read path is followed exactly as computed
+    # and the output is simply cut back to the note's length.
+    need = int(np.ceil(warped_pos[-1] - (n - 1)))
+    source = audio
+    if need > 0:
+        tail_len = max(1, min(n, int(0.05 * sample_rate)))
+        tail = np.asarray(audio[-tail_len:], dtype=np.float64)
+        reps = int(np.ceil(need / tail_len)) + 1
+        source = np.concatenate([np.asarray(audio, dtype=np.float64), np.tile(tail, reps)])
+    warped_pos = np.clip(warped_pos, 0, len(source) - 1)
+
+    # CUBIC, NOT LINEAR. Linear interpolation between neighbouring samples is
+    # a low-pass filter whose corner moves with the read speed, and on a voice
+    # it is audible as a dull, slightly gritty edge -- the read head is moving
+    # every sample here, so the whole note is being interpolated. Catmull-Rom
+    # costs three extra multiplies per sample and removes that edge.
+    followed = _catmull_rom_read(source, warped_pos)[:n]
+    if followed.size < n:
+        followed = np.pad(followed, (0, n - followed.size))
     return followed.astype(np.float32)
+
+
+def _catmull_rom_read(audio: np.ndarray, pos: np.ndarray) -> np.ndarray:
+    """Read `audio` at fractional positions `pos` with a Catmull-Rom spline."""
+    x = np.asarray(audio, dtype=np.float64).reshape(-1)
+    n = x.size
+    if n < 4:
+        return np.interp(pos, np.arange(n), x).astype(np.float32)
+    i = np.floor(pos).astype(np.int64)
+    t = pos - i
+    i0 = np.clip(i - 1, 0, n - 1)
+    i1 = np.clip(i, 0, n - 1)
+    i2 = np.clip(i + 1, 0, n - 1)
+    i3 = np.clip(i + 2, 0, n - 1)
+    p0, p1, p2, p3 = x[i0], x[i1], x[i2], x[i3]
+    t2 = t * t
+    t3 = t2 * t
+    out = 0.5 * ((2.0 * p1)
+                 + (-p0 + p2) * t
+                 + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+    return out
 
 
 def apply_amplitude_curve_follow(audio: np.ndarray, sample_rate: int,
@@ -469,8 +542,102 @@ class VocableSynthesizer:
             self._prev_vocable = "__hum__"
         return audio.astype(np.float32)
 
+    def synthesize_stems(self, decision, blocking: bool = False, legato: bool = False,
+                          apply_crossfade: bool = False) -> list[np.ndarray]:
+        """The same note as `synthesize`, but ONE STEM PER VOICE.
+
+        A duet or a choir is several voices sung at once, and the neural stage
+        has to hear each of them on its own: the voice model estimates one f0
+        curve per call, so a mixed ensemble hands it several pitches at once and
+        it can answer none of them. `NeuralTimbreConverter.convert_stems` and the
+        config's own note on `max_ensemble_voices` describe that design; what was
+        missing was this method and the caller that uses it (see
+        `_render_track_offline` in server.py), so the ensemble was still mixed
+        down before the one conversion call.
+
+        THE LAYERS KEEP THEIR BALANCE. Every voice is rendered at its own detune,
+        jitter and formant scale exactly as `_render_ensemble` renders it, the SUM
+        is normalised to the same peak that method uses, and all stems are scaled
+        by that one factor. A quiet harmony voice therefore stays quiet -- which
+        per-stem peak normalisation would have destroyed, turning the whole
+        ensemble into voices of equal loudness.
+
+        What differs from the mixed note, and why it is not a level change: the
+        two normalisations inside the chain (the phoneme shaper's own peak, and
+        the reverb's wet peak) are skipped here (`normalize=False`) because each
+        one is a per-buffer scale that would break that shared factor, so the
+        wet/dry weighting of the reverb is the same in every stem but its wet
+        peak is not re-scaled per layer. `np.tanh` is applied per stem rather
+        than to the sum, which is a fraction of a dB on layers this far below
+        full scale. Returning stems to the CALLER is what makes the conversion
+        possible at all; a single-voice texture returns a list of one.
+        """
+        if decision.action == "rest" or decision.target_hz <= 0:
+            return [np.zeros(int(0.1 * self.sample_rate), dtype=np.float32)]
+
+        n_samples = int(decision.duration_s * self.sample_rate)
+        if n_samples <= 0:
+            return [np.zeros(1024, dtype=np.float32)]
+
+        if getattr(decision, "mode", None) == AccompanimentMode.HUM:
+            return [self._render_hum(decision, n_samples, legato=legato,
+                                     apply_crossfade=apply_crossfade)]
+
+        num_voices = max(1, int(getattr(decision, "num_voices", 1)))
+        raw = self._ensemble_stems(decision, n_samples, num_voices, blocking=blocking,
+                                   legato=legato)
+
+        mix = np.zeros(n_samples, dtype=np.float64)
+        for stem in raw:
+            mix += stem
+        peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+        target_peak = min(0.98, 0.82 + 0.025 * num_voices)
+        scale = (target_peak / peak) if peak > 0 else 1.0
+
+        reverb_amount = float(getattr(decision, "reverb_amount", 0.08))
+        level_trim_db = float(getattr(decision, "level_trim_db", 0.0) or 0.0)
+        trim = 10.0 ** (level_trim_db / 20.0) if level_trim_db else 1.0
+
+        out: list[np.ndarray] = []
+        for stem in raw:
+            audio = np.asarray(stem, dtype=np.float64) * scale
+            audio = self._apply_envelope(audio, legato=legato)
+            audio = self._apply_phoneme_shaping(audio, decision, normalize=False)
+            if reverb_amount > 0:
+                audio = self._apply_reverb(audio, reverb_amount, normalize=False)
+            audio = audio * self.volume
+            audio = np.tanh(audio * 1.15) / np.tanh(1.15)
+            if trim != 1.0:
+                audio = audio * trim
+            out.append(np.asarray(audio, dtype=np.float32))
+
+        if apply_crossfade and out:
+            out = [self._crossfade(s, vocable=getattr(decision, "vocable", None)) for s in out]
+            self._prev_audio = np.sum(out, axis=0)
+            self._prev_vocable = getattr(decision, "vocable", None)
+        return out
+
     def _render_ensemble(self, decision, n_samples: int, num_voices: int,
                         blocking: bool = False, legato: bool = False) -> np.ndarray:
+        stems = self._ensemble_stems(decision, n_samples, num_voices, blocking=blocking,
+                                     legato=legato)
+        mix = np.zeros(n_samples, dtype=np.float64)
+        for voice in stems:
+            mix += voice
+        peak = np.max(np.abs(mix))
+        if peak > 0:
+            target_peak = min(0.98, 0.82 + 0.025 * num_voices)
+            mix = mix / peak * target_peak
+        return mix.astype(np.float64)
+
+    def _ensemble_stems(self, decision, n_samples: int, num_voices: int,
+                        blocking: bool = False, legato: bool = False) -> list[np.ndarray]:
+        """Every voice of one note, before they are summed (see _render_ensemble).
+
+        `legato` carries the "this chunk continues the held note" flag, which is
+        what keeps a sustained ensemble's detune/jitter/formant draws locked for
+        the length of the note instead of being re-rolled on every top-up.
+        """
         detune_spread = float(getattr(decision, "detune_spread_cents", 10.0))
         jitter_ms = float(getattr(decision, "timing_jitter_ms", 15.0))
         formant_spread = float(getattr(decision, "formant_spread", 0.1))
@@ -519,7 +686,7 @@ class VocableSynthesizer:
             self._locked_ensemble_params = (detune_offsets, jitter_shifts, formant_scales)
             self._locked_note_key = note_key
 
-        mix = np.zeros(n_samples, dtype=np.float64)
+        stems: list[np.ndarray] = []
         for i in range(num_voices):
             cents = float(detune_offsets[i])
             f0 = decision.target_hz * (2 ** (cents / 1200.0))
@@ -529,19 +696,27 @@ class VocableSynthesizer:
                                         f0_hz=f0, formant_scale=f_scale,
                                         blocking=blocking)          # PASS blocking
 
+            # ONE VOICE, ONE LENGTH. A renderer may hand back a few tens of
+            # samples more or less than it was asked for (a held drone's loop is
+            # quantised to whole periods, for one), and the mix below is a plain
+            # array sum, which does not fit two lengths together: that mismatch
+            # was the drone's HTTP 500. Every voice is fitted to this note's own
+            # buffer here, so no renderer can make the ensemble fail by returning
+            # a length nobody agreed on.
+            voice = np.asarray(voice, dtype=np.float64).reshape(-1)
+            if voice.size != n_samples:
+                if voice.size > n_samples:
+                    voice = voice[:n_samples]
+                else:
+                    voice = np.pad(voice, (0, n_samples - voice.size))
+
             shift = int(jitter_shifts[i])
             if shift != 0:
                 voice = self._shift_samples(voice, shift)
 
             gain = 1.0 / (1.0 + 0.12 * abs(cents) / max(detune_spread, 1.0))
-            mix += voice * gain
-
-        peak = np.max(np.abs(mix))
-        if peak > 0:
-            target_peak = min(0.98, 0.82 + 0.025 * num_voices)
-            mix = mix / peak * target_peak
-
-        return mix.astype(np.float64)
+            stems.append(voice * gain)
+        return stems
 
     def _shift_samples(self, audio: np.ndarray, shift: int) -> np.ndarray:
         if shift == 0:
@@ -707,7 +882,14 @@ class VocableSynthesizer:
 
         return audio * envelope
 
-    def _apply_phoneme_shaping(self, audio, decision):
+    def _apply_phoneme_shaping(self, audio, decision, normalize: bool = True):
+        """Vowel/tone shaping. `normalize=False` keeps the buffer's level.
+
+        The final peak division is a per-buffer scale. On a mixed note it is what
+        sets that note's level; on a stem it would set every voice of an ensemble
+        to the same peak, so `synthesize_stems` skips it and the stems are scaled
+        together instead.
+        """
         try:
             if decision.brightness > 0.55:
                 gain_db = (decision.brightness - 0.55) * 10.0
@@ -760,9 +942,10 @@ class VocableSynthesizer:
                 nasal_boost = lfilter(b_peak, a_peak, audio)
                 audio = audio * (1 - depth * 0.3) + nasal_boost * (depth * 0.3)
 
-            peak = np.max(np.abs(audio))
-            if peak > 0:
-                audio /= peak
+            if normalize:
+                peak = np.max(np.abs(audio))
+                if peak > 0:
+                    audio /= peak
 
             return audio
 
@@ -818,7 +1001,14 @@ class VocableSynthesizer:
         a[delay_samples] = -feedback
         return lfilter(b, a, signal)
 
-    def _apply_reverb(self, audio: np.ndarray, wet_amount: float) -> np.ndarray:
+    def _apply_reverb(self, audio: np.ndarray, wet_amount: float,
+                       normalize: bool = True) -> np.ndarray:
+        """Schroeder-style room. `normalize=False` keeps the wet signal's level.
+
+        The wet buffer is divided by its own peak so that `wet_amount` means the
+        same blend at any input level. That is a per-buffer scale, so a stem
+        (see `synthesize_stems`) is given the same wet/dry weighting without it.
+        """
         if wet_amount <= 0 or len(audio) < 64:
             return audio
         try:
@@ -832,9 +1022,10 @@ class VocableSynthesizer:
                 d = int(delay_ms * self.sample_rate / 1000)
                 wet = self._allpass_filter(wet, d, self._ALLPASS_FEEDBACK)
 
-            peak = np.max(np.abs(wet))
-            if peak > 0:
-                wet /= peak
+            if normalize:
+                peak = np.max(np.abs(wet))
+                if peak > 0:
+                    wet /= peak
 
             wet_amount = float(np.clip(wet_amount, 0.0, 1.0))
             return audio * (1 - wet_amount) + wet * wet_amount
