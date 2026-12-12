@@ -8,6 +8,18 @@
 # so no second copy is needed.
 CFG.dpo_enabled = CFG.dpo_enabled and CFG.dpo_epochs > 0
 
+# A stage that recorded itself as skipped did not train. The earlier build took
+# the disabled path, copied the whole SFT folder into dpo/ -- including its
+# stage_key.json -- and stamped the stage "skipped". The result shipped as
+# preference-tuned while dpo/adapter_model.safetensors was byte-identical to the
+# SFT adapter, so no preference objective ever ran and none of the faithfulness
+# negatives below ever reached the weights. Clearing the record makes the guard
+# re-run the real objective instead of accepting the copy as its output.
+if (load_run_state()["stages"].get("dpo") or {}).get("skipped"):
+    log("DPO: the previous stage only copied the SFT adapter, so preference training has "
+        "never run; clearing the marker and training it")
+    clear_stage("dpo")
+
 pairs_train = read_jsonl(PROC / "parallel_train.jsonl")
 pair_rng = random.Random(CFG.seed + 1)
 prefs: list[dict] = []
@@ -179,6 +191,59 @@ print("  rejected", prefs[0]["rejected"])
 
 
 _DPO_DIR = CKPT / "dpo"
+
+
+def _dpo_adapter_rows() -> int | None:
+    """Embedding rows of the adapter already in dpo/, or None if there is none.
+
+    peft refuses to load an adapter whose saved embedding table does not match
+    the model it is loaded into, and a vocabulary rebuilt between two runs
+    changes that table. The failure is not local to this stage: the SFT resume
+    branch, DPO, export and eval all call `ensure_model()`, which returns the
+    newest adapter, so one leftover DPO adapter makes every later load raise.
+    That is exactly what happened after the 155,599-token vocabulary replaced a
+    155,629-row one -- the old DPO adapter stayed in place and the pipeline
+    crash-looped for a day without training anything.
+
+    The shape comes out of the safetensors header, so a matching adapter costs
+    a few milliseconds and is left completely alone.
+    """
+    weights = _DPO_DIR / "adapter_model.safetensors"
+    if not weights.exists():
+        return None
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(weights), framework="pt", device="cpu") as f:
+            for key in f.keys():
+                if key.endswith("embed_tokens.weight"):
+                    return int(f.get_slice(key).get_shape()[0])
+    except Exception as exc:
+        # The check exists to protect a run, never to stop one: an unreadable
+        # header is a reason to leave the adapter alone, not to discard it.
+        log(f"DPO: cannot read {weights.name} ({exc}); leaving the saved adapter alone")
+        return None
+    return None
+
+
+_dpo_rows = _dpo_adapter_rows()
+if not SCORING_ONLY and _dpo_rows is not None:
+    try:
+        from transformers import AutoTokenizer as _AutoTokenizer
+
+        _here = len(_AutoTokenizer.from_pretrained(PROC / "tokenizer"))
+    except Exception as exc:
+        log(f"DPO: cannot read this run's tokenizer ({exc}); leaving the saved adapter alone")
+        _here = None
+    if _here is not None and _dpo_rows != _here:
+        _stamp = time.strftime("%Y%m%d-%H%M%S")
+        _stale = _DPO_DIR.with_name(f"dpo.stale-{_stamp}")
+        _DPO_DIR.rename(_stale)
+        _DPO_DIR.mkdir(parents=True, exist_ok=True)
+        clear_stage("dpo")
+        log(f"DPO: the saved adapter has {_dpo_rows:,} embedding rows but this vocabulary has "
+            f"{_here:,}, so it belongs to an older run; moved to {_stale.name} and the stage runs again")
+
 # `ref` versions the reference policy. The first version of this stage used the
 # adapter-disabled base model, which is a different objective; a run that holds
 # one of those adapters must not be told its DPO stage is still current.
@@ -216,6 +281,9 @@ if not CFG.dpo_enabled or not prefs:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             _DPO_DIR.rename(_DPO_DIR.with_name(f"dpo.stale-{stamp}"))
         shutil.copytree(CKPT / "sft", _DPO_DIR)
+        # The copied folder carries SFT's stage marker. Leaving it there makes a
+        # later run read the SFT key as this stage's key.
+        (_DPO_DIR / "stage_key.json").unlink(missing_ok=True)
         mark_stage("dpo", _DPO_KEY, skipped=True)
         log("DPO skipped; SFT adapter carried forward unchanged")
 elif SCORING_ONLY or stage_done("dpo", _DPO_KEY, requires=_DPO_DIR / "adapter_config.json"):

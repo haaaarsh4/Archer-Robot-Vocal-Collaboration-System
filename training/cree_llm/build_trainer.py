@@ -347,6 +347,10 @@ def _apply_overrides() -> None:
     presets, the memory planner and the naming. Anything derived from the base
     model is recomputed here so a 14B override cannot keep a 7B tag, and the
     four-bit decision follows the new size instead of the old one.
+
+    The re-plan goes through the cell's own `forced_4bit()`, so CREE_FORCE_4BIT
+    still wins here. Recomputing `plan_weights` alone would decide from the
+    card's total memory and quietly undo the override before the loader runs.
     """
     global MODEL_TAG, MODEL_STEM, BASE_PARAMS_B, USE_4BIT
 
@@ -374,7 +378,7 @@ def _apply_overrides() -> None:
     if match:
         size = match.group(1)
         BASE_PARAMS_B = _BASE_PARAMS_B.get(f"{size}b", float(size))
-    USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE)
+    USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE) or forced_4bit()
 
     if DEVICE == "cuda" and 0 < GPU_GB < 24 and CFG.seq_len > 1024:
         log(f"context {CFG.seq_len} does not fit {GPU_GB:.0f} GB; using 1024")

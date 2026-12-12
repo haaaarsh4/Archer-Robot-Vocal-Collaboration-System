@@ -821,6 +821,82 @@ def load_giellalt() -> None:
     STATUS["giellalt"] = f"ok: {len(LEXICON)} forms"
 
 
+# 6b. Analysed word forms from the two canonical Plains Cree text corpora
+#
+# lang-crk ships the word-form inventories behind its morphology tests:
+# every type in the Ahenakew-Wolfart corpus and in Bloomfield's 1934 texts,
+# with its frequency and the analysis the finite-state model gives it. The
+# spelling is the corpus's own and the analysis is the check on it, which is
+# exactly what a lexicon of headwords cannot provide: real inflections, in
+# their real proportions. It is the difference between knowing `atim` and
+# knowing the twelve forms of it a speaker actually writes.
+#
+# These are word lists, not running text, so they feed the lexicon and the
+# benchmark's attestation test and never the training sentences.
+def load_giellalt_forms() -> None:
+    base = RAW / "lang-crk" / "lang-crk-main"
+    sources = {
+        "ahenakew-wolfart": base / "devtools" / "testdata" / "ahenakew_wolfart_MGS_tab-sep-anls_freq-sorted.txt",
+        "bloomfield": base / "devtools" / "testdata" / "bloomfield_MGS_tab-sep-anls_freq-sorted.txt",
+    }
+    _POS = re.compile(r"\+(N|V|Ipc|Pron|Num|Adv|Interj|Phr|Prop|CC|CS)\b")
+    added = rejected = 0
+    for name, path in sources.items():
+        if not path.exists():
+            STATUS[f"giellalt-forms:{name}"] = "missing from the lang-crk checkout"
+            continue
+        keep = 0
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split("\t")
+            if len(parts) != 2:
+                rejected += 1
+                continue
+            left, analysis = parts
+            bits = left.split()
+            if len(bits) != 2 or not bits[0].isdigit():
+                rejected += 1
+                continue
+            # A form the analyser itself marks as a misspelling is not evidence
+            # that anyone writes it that way.
+            if "Err/Orth" in analysis or not _POS.search(analysis):
+                rejected += 1
+                continue
+            form = normalize_sro(bits[1].replace("’", "'"))
+            if not (2 <= len(form) <= 40 and re.fullmatch(r"[a-zâêîô'\-]+", form)):
+                rejected += 1
+                continue
+            count = int(bits[0])
+            if form not in LEXICON:
+                added += 1
+            LEXICON[form] = max(LEXICON.get(form, 0.0), float(count))
+            keep += 1
+        STATUS[f"giellalt-forms:{name}"] = f"ok: {keep} analysed word forms"
+
+    # The spell-checker's own corpus: running text collected for the checker,
+    # which carries forms the two book corpora do not.
+    spell = base / "tools" / "spellcheckers" / "weights" / "spellercorpus.raw.txt"
+    if spell.exists():
+        counts: dict[str, int] = {}
+        for line in spell.read_text(encoding="utf-8", errors="ignore").splitlines():
+            word = normalize_sro(line.strip().replace("’", "'"))
+            if 2 <= len(word) <= 40 and re.fullmatch(r"[a-zâêîô'\-]+", word):
+                counts[word] = counts.get(word, 0) + 1
+        for word, count in counts.items():
+            if word not in LEXICON:
+                added += 1
+            LEXICON[word] = max(LEXICON.get(word, 0.0), float(count))
+        STATUS["giellalt-speller"] = f"ok: {len(counts)} word forms"
+    else:
+        STATUS["giellalt-speller"] = "missing from the lang-crk checkout"
+
+    ledger("Ahenakew-Wolfart + Bloomfield analysed word forms",
+           "https://github.com/giellalt/lang-crk",
+           "AGPL-3.0 source; word lists used for attestation and tokenizer weighting",
+           "plains", "Latn",
+           f"{added} forms the lexicon did not already have; {rejected} rows rejected")
+    STATUS["giellalt-forms"] = f"ok: {added} new forms, {rejected} rejected"
+
+
 # 7. Anything the user drops in
 def load_uploads() -> None:
     dirs = [Path(os.environ.get("CREE_UPLOAD_DIR", ROOT / "uploads"))]
@@ -851,7 +927,7 @@ def load_uploads() -> None:
 # slowest part of the notebook (network, archive index, PDF extraction) and none
 # of it changes between sessions, so repeating it after a disconnect only burns
 # the time the checkpointing is meant to save.
-_CORPUS_KEY = fingerprint(corpus="v3", noncommercial=CFG.include_noncommercial,
+_CORPUS_KEY = fingerprint(corpus="v4-analysed-forms", noncommercial=CFG.include_noncommercial,
                          min_tokens=CFG.min_corpus_tokens)
 _READY = (RAW / "docs.jsonl", RAW / "pairs.jsonl", RAW / "lexicon.json")
 
@@ -879,6 +955,7 @@ else:
         # GiellaLT runs before the archive because its lexicon is what separates a
         # real 19th-century Cree page from a syllabic scan OCR turned into noise.
         ("giellalt", load_giellalt),
+        ("giellalt-forms", load_giellalt_forms),
         ("archive", load_archive),
         ("uploads", load_uploads),
     ]:
@@ -898,7 +975,7 @@ else:
     _expected = {
         "edtekla", "figurative", "project", "wikipedia", "fineweb2", "finepdfs",
         "finetranslations", "glotcc", "tatoeba", "storybook", "lcb", "plainscree",
-        "giellalt", "archive",
+        "giellalt", "giellalt-forms", "archive",
     }
 
     def _contributed(name: str) -> bool:

@@ -245,9 +245,23 @@ def plan_weights(gpu_gb: float, params_b: float, smoke: bool) -> bool:
 # cannot be loaded at all, so the run dies before its first step. CREE_FORCE_4BIT=1
 # quantises anyway, which is the only way to train on what is actually free
 # without waiting for someone else's job to end.
-USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE) or (
-    os.environ.get("CREE_FORCE_4BIT", "").strip() not in ("", "0")
-)
+
+
+def forced_4bit() -> bool:
+    """True when CREE_FORCE_4BIT asks for quantisation regardless of card size.
+
+    This is a function rather than an inline expression because the trainer's
+    command-line overrides re-plan the precision after this cell has run. They
+    recompute from the base model's size and the card's total, and a re-plan
+    that consulted only `plan_weights` would drop the override: on this node a
+    14B on an 80 GB card comes out "bf16 fits", although the shared card has
+    only about 20 GB free, and then 27.5 GB is requested in the loader. Keeping
+    the question in one place is what stops the two plans from disagreeing.
+    """
+    return os.environ.get("CREE_FORCE_4BIT", "").strip() not in ("", "0")
+
+
+USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE) or forced_4bit()
 
 
 def log(msg: str) -> None:

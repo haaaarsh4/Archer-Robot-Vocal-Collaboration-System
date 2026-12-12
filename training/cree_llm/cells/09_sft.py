@@ -70,7 +70,7 @@ def reply(prompt: str, max_new_tokens: int = 120, system: str = SYSTEM) -> str:
                          pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
     new = out[0][ids["input_ids"].shape[1]:]
     model.train()
-    return tok.decode(new, skip_special_tokens=True).strip()
+    return decode_ids(tok, new).strip()
 
 
 print("\nHeld-out prompts, after tuning")

@@ -251,6 +251,15 @@ else:
         encoding="utf-8",
     )
 
+    # The vocabulary the benchmark gated on, shipped beside the weights. The
+    # mask only exists inside this pipeline; a GGUF loaded by Ollama has no
+    # logits hook, so the app needs the same word list to check an answer
+    # before it is shown. Without this file the guarantee would hold for the
+    # benchmark and not for the model anyone actually talks to.
+    vocab_path = EXPORT / "attested_words.txt"
+    vocab_path.write_text("\n".join(sorted(ATTESTED)) + "\n", encoding="utf-8")
+    log(f"serving guard vocabulary -> {vocab_path.name} ({len(ATTESTED):,} word forms)")
+
     zip_path = OUT / f"{MODEL_STEM}.zip"
     room_gb = shutil.disk_usage(str(OUT)).free / 1e9
     if zip_path.exists() and zip_path.stat().st_mtime >= final_gguf.stat().st_mtime:
@@ -281,6 +290,7 @@ else:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
             zf.write(final_gguf, final_gguf.name)
             zf.write(modelfile, "Modelfile")
+            zf.write(vocab_path, "attested_words.txt")
             zf.write(EXPORT / "manifest.json", "manifest.json")
             zf.write(OUT / "creebench_report.json", "creebench_report.json")
             zf.write(OUT / "report_card.md", "report_card.md")

@@ -22,7 +22,10 @@ _CPT_KEY = fingerprint(
 )
 
 if SCORING_ONLY or stage_done("cpt", _CPT_KEY, requires=CKPT / "cpt" / "adapter_config.json"):
-    model, tok = ensure_model()
+    # A finished stage needs its numbers, not its weights. Loading a 14B here
+    # only to skip it fails on a card another job has filled, and the failure
+    # looks like a training bug rather than a wasted load. Every later stage
+    # calls ensure_model() itself, so nothing downstream needs this one.
     cpt_history = read_metrics("CPT")
 else:
     fresh_if_forced("cpt")

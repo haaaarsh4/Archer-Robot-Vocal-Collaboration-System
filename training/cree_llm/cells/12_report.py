@@ -30,6 +30,7 @@ table_rows = [
     ("EN → CRK", "BLEU", b["en_cr"]["bleu"], t["en_cr"]["bleu"]),
     ("EN → CRK", "token F1", b["en_cr"]["token_f1"], t["en_cr"]["token_f1"]),
     ("EN → CRK", "Cree word validity", b["en_cr"].get("validity", 0), t["en_cr"].get("validity", 0)),
+    ("EN → CRK", "Cree attested validity", b["en_cr"].get("attested_validity", 0), t["en_cr"].get("attested_validity", 0)),
     ("EN → CRK", "English code-switch (lower)", b["en_cr"].get("code_switch", 0), t["en_cr"].get("code_switch", 0)),
     ("CRK → EN", "chrF++", b["cr_en"]["chrf++"], t["cr_en"]["chrf++"]),
     ("CRK → EN", "BLEU", b["cr_en"]["bleu"], t["cr_en"]["bleu"]),
@@ -48,6 +49,12 @@ if "abstention" in b and "abstention" in t:
 # Which adapter these numbers belong to. A card that does not say is how a
 # scoring run of the instruction-tuned model gets mistaken for the shipped one.
 _scored = best_adapter()
+# A run with preference tuning off copies the SFT adapter into dpo/ so the export
+# has one folder to read. Naming that folder "dpo" in the card would claim a
+# training stage that never ran, so the card says what the weights are.
+_adapter_label = _scored.name if _scored is not None else "base model"
+if _scored is not None and _scored.name == "dpo" and not CFG.dpo_enabled:
+    _adapter_label = "sft (DPO skipped)"
 
 lines = [
     "---",
@@ -55,7 +62,7 @@ lines = [
     "language_name: nêhiyawêwin (Plains Cree)",
     "base_model: " + report["meta"]["base_model"],
     f"licence: {model_licence}",
-    f"adapter: {_scored.name if _scored is not None else 'base model'}",
+    f"adapter: {_adapter_label}",
     f"trained: {report['meta']['timestamp']}",
     "tags: [cree, nehiyawewin, low-resource, lora, gguf]",
     "---",

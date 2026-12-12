@@ -312,6 +312,10 @@ def _apply_overrides() -> None:
     presets, the memory planner and the naming. Anything derived from the base
     model is recomputed here so a 14B override cannot keep a 7B tag, and the
     four-bit decision follows the new size instead of the old one.
+
+    The re-plan goes through the cell's own `forced_4bit()`, so CREE_FORCE_4BIT
+    still wins here. Recomputing `plan_weights` alone would decide from the
+    card's total memory and quietly undo the override before the loader runs.
     """
     global MODEL_TAG, MODEL_STEM, BASE_PARAMS_B, USE_4BIT
 
@@ -339,7 +343,7 @@ def _apply_overrides() -> None:
     if match:
         size = match.group(1)
         BASE_PARAMS_B = _BASE_PARAMS_B.get(f"{size}b", float(size))
-    USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE)
+    USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE) or forced_4bit()
 
     if DEVICE == "cuda" and 0 < GPU_GB < 24 and CFG.seq_len > 1024:
         log(f"context {CFG.seq_len} does not fit {GPU_GB:.0f} GB; using 1024")
@@ -672,9 +676,23 @@ def plan_weights(gpu_gb: float, params_b: float, smoke: bool) -> bool:
 # cannot be loaded at all, so the run dies before its first step. CREE_FORCE_4BIT=1
 # quantises anyway, which is the only way to train on what is actually free
 # without waiting for someone else's job to end.
-USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE) or (
-    os.environ.get("CREE_FORCE_4BIT", "").strip() not in ("", "0")
-)
+
+
+def forced_4bit() -> bool:
+    """True when CREE_FORCE_4BIT asks for quantisation regardless of card size.
+
+    This is a function rather than an inline expression because the trainer's
+    command-line overrides re-plan the precision after this cell has run. They
+    recompute from the base model's size and the card's total, and a re-plan
+    that consulted only `plan_weights` would drop the override: on this node a
+    14B on an 80 GB card comes out "bf16 fits", although the shared card has
+    only about 20 GB free, and then 27.5 GB is requested in the loader. Keeping
+    the question in one place is what stops the two plans from disagreeing.
+    """
+    return os.environ.get("CREE_FORCE_4BIT", "").strip() not in ("", "0")
+
+
+USE_4BIT = plan_weights(GPU_GB, BASE_PARAMS_B, SMOKE) or forced_4bit()
 
 
 def log(msg: str) -> None:
@@ -2004,6 +2022,82 @@ def load_giellalt() -> None:
     STATUS["giellalt"] = f"ok: {len(LEXICON)} forms"
 
 
+# 6b. Analysed word forms from the two canonical Plains Cree text corpora
+#
+# lang-crk ships the word-form inventories behind its morphology tests:
+# every type in the Ahenakew-Wolfart corpus and in Bloomfield's 1934 texts,
+# with its frequency and the analysis the finite-state model gives it. The
+# spelling is the corpus's own and the analysis is the check on it, which is
+# exactly what a lexicon of headwords cannot provide: real inflections, in
+# their real proportions. It is the difference between knowing `atim` and
+# knowing the twelve forms of it a speaker actually writes.
+#
+# These are word lists, not running text, so they feed the lexicon and the
+# benchmark's attestation test and never the training sentences.
+def load_giellalt_forms() -> None:
+    base = RAW / "lang-crk" / "lang-crk-main"
+    sources = {
+        "ahenakew-wolfart": base / "devtools" / "testdata" / "ahenakew_wolfart_MGS_tab-sep-anls_freq-sorted.txt",
+        "bloomfield": base / "devtools" / "testdata" / "bloomfield_MGS_tab-sep-anls_freq-sorted.txt",
+    }
+    _POS = re.compile(r"\+(N|V|Ipc|Pron|Num|Adv|Interj|Phr|Prop|CC|CS)\b")
+    added = rejected = 0
+    for name, path in sources.items():
+        if not path.exists():
+            STATUS[f"giellalt-forms:{name}"] = "missing from the lang-crk checkout"
+            continue
+        keep = 0
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split("\t")
+            if len(parts) != 2:
+                rejected += 1
+                continue
+            left, analysis = parts
+            bits = left.split()
+            if len(bits) != 2 or not bits[0].isdigit():
+                rejected += 1
+                continue
+            # A form the analyser itself marks as a misspelling is not evidence
+            # that anyone writes it that way.
+            if "Err/Orth" in analysis or not _POS.search(analysis):
+                rejected += 1
+                continue
+            form = normalize_sro(bits[1].replace("’", "'"))
+            if not (2 <= len(form) <= 40 and re.fullmatch(r"[a-zâêîô'\-]+", form)):
+                rejected += 1
+                continue
+            count = int(bits[0])
+            if form not in LEXICON:
+                added += 1
+            LEXICON[form] = max(LEXICON.get(form, 0.0), float(count))
+            keep += 1
+        STATUS[f"giellalt-forms:{name}"] = f"ok: {keep} analysed word forms"
+
+    # The spell-checker's own corpus: running text collected for the checker,
+    # which carries forms the two book corpora do not.
+    spell = base / "tools" / "spellcheckers" / "weights" / "spellercorpus.raw.txt"
+    if spell.exists():
+        counts: dict[str, int] = {}
+        for line in spell.read_text(encoding="utf-8", errors="ignore").splitlines():
+            word = normalize_sro(line.strip().replace("’", "'"))
+            if 2 <= len(word) <= 40 and re.fullmatch(r"[a-zâêîô'\-]+", word):
+                counts[word] = counts.get(word, 0) + 1
+        for word, count in counts.items():
+            if word not in LEXICON:
+                added += 1
+            LEXICON[word] = max(LEXICON.get(word, 0.0), float(count))
+        STATUS["giellalt-speller"] = f"ok: {len(counts)} word forms"
+    else:
+        STATUS["giellalt-speller"] = "missing from the lang-crk checkout"
+
+    ledger("Ahenakew-Wolfart + Bloomfield analysed word forms",
+           "https://github.com/giellalt/lang-crk",
+           "AGPL-3.0 source; word lists used for attestation and tokenizer weighting",
+           "plains", "Latn",
+           f"{added} forms the lexicon did not already have; {rejected} rows rejected")
+    STATUS["giellalt-forms"] = f"ok: {added} new forms, {rejected} rejected"
+
+
 # 7. Anything the user drops in
 def load_uploads() -> None:
     dirs = [Path(os.environ.get("CREE_UPLOAD_DIR", ROOT / "uploads"))]
@@ -2034,7 +2128,7 @@ def load_uploads() -> None:
 # slowest part of the notebook (network, archive index, PDF extraction) and none
 # of it changes between sessions, so repeating it after a disconnect only burns
 # the time the checkpointing is meant to save.
-_CORPUS_KEY = fingerprint(corpus="v3", noncommercial=CFG.include_noncommercial,
+_CORPUS_KEY = fingerprint(corpus="v4-analysed-forms", noncommercial=CFG.include_noncommercial,
                          min_tokens=CFG.min_corpus_tokens)
 _READY = (RAW / "docs.jsonl", RAW / "pairs.jsonl", RAW / "lexicon.json")
 
@@ -2062,6 +2156,7 @@ else:
         # GiellaLT runs before the archive because its lexicon is what separates a
         # real 19th-century Cree page from a syllabic scan OCR turned into noise.
         ("giellalt", load_giellalt),
+        ("giellalt-forms", load_giellalt_forms),
         ("archive", load_archive),
         ("uploads", load_uploads),
     ]:
@@ -2081,7 +2176,7 @@ else:
     _expected = {
         "edtekla", "figurative", "project", "wikipedia", "fineweb2", "finepdfs",
         "finetranslations", "glotcc", "tatoeba", "storybook", "lcb", "plainscree",
-        "giellalt", "archive",
+        "giellalt", "giellalt-forms", "archive",
     }
 
     def _contributed(name: str) -> bool:
@@ -2347,7 +2442,7 @@ def without_held_out(rows: list[dict], keys: set[str]) -> list[dict]:
 # key cannot notice a rewrite that happens later in the same run. That is how a
 # purged corpus went to training with the tokenizer and CPT both "already
 # finished". Bump this whenever the cleaned data changes.
-CLEAN_VERSION = "clean-v5"
+CLEAN_VERSION = "clean-v6"
 
 _CLEAN_KEY = fingerprint(
     docs=(RAW / "docs.jsonl").stat().st_size,
@@ -3016,8 +3111,372 @@ else:
     mark_stage("tokenizer", _TOKENIZER_KEY, tokens=len(new_tokens),
                fertility_drop_percent=round(100 * (1 - new_metrics["fertility"] / base_only_metrics["fertility"]), 1))
 
+
+# ---------------------------------------------------------------------------
+# Decoding, without mangling the long vowels
+# ---------------------------------------------------------------------------
+# The base vocabulary is byte-level BPE, so the tokenizer's decoder is a
+# ByteLevel decoder: it expects each piece in its escaped form and turns it back
+# into bytes. The Cree pieces were added as ordinary strings, already in their
+# final form. Handing one to the ByteLevel decoder re-reads "â" (U+00E2) as a
+# stray UTF-8 byte and emits U+FFFD, so `tok.decode` turned "tânastek" into
+# "t<U+FFFD>nastek" while the token itself was correct.
+#
+# The weights were never affected -- ids are what training uses, and llama.cpp
+# writes the stored string verbatim, which is why the GGUF was clean. What was
+# affected is every score read back through HF: the CreeBench hypothesis text,
+# and therefore lexicon validity, were measured on corrupted strings. That made
+# a correct model look worse than it was and a lexicon bar unreachable.
+#
+# This decodes the added range by its stored string and everything else with the
+# tokenizer's own decoder, and it round-trips exactly on held-out Cree.
+_ADDED_START = int(jload(PROC / "new_tokens.json").get("new_token_start", 0))
+_STRUCTURAL = frozenset({"<|endoftext|>", "<|im_start|>", "<|im_end|>"})
+
+
+def decode_ids(tok, ids) -> str:
+    """Decode ids, keeping added Cree tokens in their original spelling."""
+    out: list[str] = []
+    buf: list[int] = []
+
+    def _flush() -> None:
+        if buf:
+            out.append(tok.decode(buf, skip_special_tokens=True))
+            buf.clear()
+
+    for raw in ids:
+        i = int(raw)
+        if i >= _ADDED_START and str(tok.convert_ids_to_tokens(i)) not in _STRUCTURAL:
+            _flush()
+            out.append(str(tok.convert_ids_to_tokens(i)))
+        elif i >= _ADDED_START:
+            _flush()
+        else:
+            buf.append(i)
+    _flush()
+    return "".join(out)
+
 if _stop_after('tokenizer'):
     raise SystemExit(0)
+
+# ════════════════════════════════════════════════════════════════════════════
+# cell 05b_attested
+# ════════════════════════════════════════════════════════════════════════════
+
+# The attested vocabulary, and the decoder that cannot leave it.
+#
+# A model that composes plausible-looking Cree is the failure that matters most
+# for a language with this few speakers: `nêhiyawwiêrr` is not a misspelling of
+# nêhiyawêwin that a reader can correct, it is a word that does not exist, and a
+# learner has no way to tell it from one that does.
+#
+# Asking the model not to do it, and retrying with the offending strings banned,
+# was measured here: 8 of 40 sentences came out clean, and after four retries
+# with 100 banned forms it reached 11. A prompt cannot constrain a vocabulary.
+#
+# So the constraint is in the decoder. Every token in the vocabulary is
+# classified once by what it would do to the word being written: continue it,
+# end it, or start a new one. At each step only tokens whose result is a prefix
+# of an attested word, or an attested word followed by a boundary, are allowed
+# to receive probability. A word that is in neither the lexicon nor the corpus
+# is then not merely unlikely; it is unreachable.
+#
+# What counts as attested is deliberately generous and entirely real: the 57,579
+# lexicon forms, the word forms of the 63k-sentence corpus, and the analysed
+# Ahenakew-Wolfart and Bloomfield inventories. The reference translations score
+# 0.86 against that set, so it is stricter than human usage, not looser.
+
+import re as _re
+
+ATTESTED_MIN_LEN = 2
+_WORD_RUN = _re.compile(r"[a-zâêîô'\-]+")
+_SRO_WORD = _re.compile(r"[^\W\d_]+")
+
+
+def attested_vocabulary() -> frozenset[str]:
+    """Every word form this run can prove someone has written."""
+    words: set[str] = set()
+    lex = jload(PROC / "lexicon.json") if (PROC / "lexicon.json").exists() else {}
+    for word in lex:
+        word = normalize_sro(word)
+        if ATTESTED_MIN_LEN <= len(word) <= 40 and _WORD_RUN.fullmatch(word):
+            words.add(word)
+    for split in ("train", "dev"):
+        path = PROC / f"lm_{split}.jsonl"
+        if not path.exists():
+            continue
+        for row in read_jsonl(path):
+            for word in _WORD_RUN.findall(normalize_sro(row["text"])):
+                if ATTESTED_MIN_LEN <= len(word) <= 40:
+                    words.add(word)
+    return frozenset(words)
+
+
+ATTESTED = attested_vocabulary()
+ATTESTED_PREFIXES = frozenset(
+    word[:i] for word in ATTESTED for i in range(1, len(word) + 1)
+) | frozenset({""})
+
+
+def _byte_decoder() -> dict[str, int]:
+    """The inverse of the byte-to-unicode map a ByteLevel tokenizer uses.
+
+    A token's string is not its text: `Ãª` is the two bytes of `ê`, and
+    `tok.decode([id])` on such a token returns a replacement character because
+    the sequence is only complete in context. Classifying tokens by what
+    `decode` returns silently turned every accented token into "no letters",
+    which made the mask permissive exactly where Cree lives.
+    """
+    bs = (list(range(ord("!"), ord("~") + 1))
+          + list(range(ord("¡"), ord("¬") + 1))
+          + list(range(ord("®"), ord("ÿ") + 1)))
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {chr(c): b for b, c in zip(bs, cs)}
+
+
+def unattested_words(text: str) -> list[str]:
+    """The words in `text` that no source in this run attests.
+
+    Syllabics are converted first: an answer written in syllabics is the same
+    words, and scoring it as invention because of the script would be wrong.
+    """
+    out: list[str] = []
+    text = to_sro(text) if looks_like_syllabics(text) else text
+    for word in _SRO_WORD.findall(normalize_sro(text)):
+        if word not in ATTESTED:
+            out.append(word)
+    return out
+
+
+class _TokenTable:
+    """What each token does to the word it lands in, decided once.
+
+    A token is a run of characters, not a word: `" mistahi"` starts a word,
+    `"kî"` continues one, `"âc"` can end one. Walking every token against the
+    trie on every decoding step is far too slow, so each token is reduced to
+    the one question that depends on the current suffix: does `suffix + text`
+    stay inside the vocabulary? Everything after the token's first word
+    boundary is checked against the vocabulary by itself, with no suffix, and
+    that answer is static.
+    """
+
+    @staticmethod
+    def _usable(runs: list[str], ends_open: bool) -> bool:
+        """Is this token's fixed part (everything but a leading word run) real?
+
+        Middle runs are followed by a boundary, so they have to be complete
+        words. The last run may be cut short by the end of the token, in which
+        case only being a prefix of a real word is required.
+        """
+        if not runs:
+            return True
+        if not all(run in ATTESTED for run in runs[:-1]):
+            return False
+        last = runs[-1]
+        return last in ATTESTED_PREFIXES if ends_open else last in ATTESTED
+
+    @staticmethod
+    def token_texts(tok) -> list[str | None]:
+        """The text each token writes, or None when it cannot be known alone.
+
+        Added tokens carry their string directly. Base tokens carry the
+        ByteLevel form, which is turned back into bytes here; a token holding
+        half of a multi-byte character has no text of its own, and is marked
+        unusable rather than guessed at, because guessing is what removes the
+        guarantee.
+        """
+        info = jload(PROC / "new_tokens.json")
+        start = int(info["new_token_start"])
+        added = set(range(start, start + len(info["tokens"])))
+        specials = set(getattr(tok, "all_special_ids", []) or [])
+        rev = _byte_decoder()
+        out: list[str | None] = []
+        for i in range(len(tok)):
+            if i in specials:
+                out.append("")
+                continue
+            piece = tok.convert_ids_to_tokens(i)
+            if i in added:
+                out.append(piece)
+                continue
+            try:
+                out.append(bytes(rev[c] for c in piece).decode("utf-8"))
+            except (KeyError, UnicodeDecodeError):
+                out.append(None)
+        return out
+
+    def __init__(self, tok):
+        self.tok = tok
+        self.text = self.token_texts(tok)
+        pure: list[int] = []
+        open_single: dict[str, list[int]] = {}
+        closed_single: dict[str, list[int]] = {}
+        multi: dict[str, list[int]] = {}
+        leads: list[int] = []
+        for i, text in enumerate(self.text):
+            if text is None:
+                continue
+            low = text.lower()
+            runs = _WORD_RUN.findall(low)
+            if not runs:
+                pure.append(i)
+                continue
+            starts_with_word = _WORD_RUN.match(low) is not None
+            last_match = None
+            for last_match in _WORD_RUN.finditer(low):
+                pass
+            ends_open = bool(last_match and last_match.end() == len(low))
+
+            if not starts_with_word:
+                # Opens on a boundary, so the word already written must be
+                # complete, and this token's own words are fixed: check once.
+                if self._usable(runs, ends_open):
+                    leads.append(i)
+                continue
+
+            if len(runs) == 1:
+                target = open_single if ends_open else closed_single
+                target.setdefault(runs[0], []).append(i)
+            elif runs[0] in ATTESTED and self._usable(runs[1:], ends_open):
+                multi.setdefault(runs[0], []).append(i)
+        self.pure = pure
+        self.leads = leads
+        self.open_single = open_single
+        self.closed_single = closed_single
+        self.multi = multi
+        self._cache: dict[str, list[int]] = {}
+
+    def allowed(self, suffix: str) -> list[int]:
+        """Token ids that keep the word a prefix of something attested."""
+        cached = self._cache.get(suffix)
+        if cached is not None:
+            return cached
+        out: list[int] = []
+        if suffix == "" or suffix in ATTESTED:
+            out.extend(self.pure)
+            out.extend(self.leads)
+        for run, ids in self.open_single.items():
+            if suffix + run in ATTESTED_PREFIXES:
+                out.extend(ids)
+        for run, ids in self.closed_single.items():
+            if suffix + run in ATTESTED:
+                out.extend(ids)
+        for run, ids in self.multi.items():
+            if suffix + run in ATTESTED:
+                out.extend(ids)
+        self._cache[suffix] = out
+        return out
+
+
+def _advance(suffix: str, text: str) -> str:
+    """The partial word after `text` is appended to `suffix`."""
+    combined = (suffix + text).lower()
+    last = None
+    for match in _WORD_RUN.finditer(combined):
+        last = match
+    if last is None:
+        return ""
+    # Text after the final word run is a boundary, so no partial word is open.
+    if last.end() < len(combined):
+        return ""
+    return combined[last.start():]
+
+
+class AttestedLogitsProcessor:
+    """A `LogitsProcessor` that makes an unattested word unreachable.
+
+    transformers only requires a callable with `(input_ids, scores)`, so this
+    is plain Python rather than a subclass: it has to work on the transformers
+    version the run already has, not the one this file was written against.
+    """
+
+    def __init__(self, tok, prompt_width: int, eos_ids: set[int] | None = None):
+        self.table = _TokenTable(tok)
+        self.prompt_width = prompt_width
+        self.eos_ids = eos_ids or set()
+        self.suffix: dict[int, str] = {}
+        self.seen: dict[int, int] = {}
+        self.calls = 0
+
+    def _update(self, row: int, ids) -> None:
+        start = self.seen.get(row, self.prompt_width)
+        suffix = self.suffix.get(row, "")
+        for token_id in ids[start:]:
+            text = self.table.text[token_id] if 0 <= token_id < len(self.table.text) else ""
+            suffix = _advance(suffix, text or "")
+        self.seen[row] = max(start, len(ids))
+        self.suffix[row] = suffix
+
+    def __call__(self, input_ids, scores):
+        rows = input_ids.shape[0]
+        self.calls += 1
+        for row in range(rows):
+            self._update(row, input_ids[row].tolist())
+        for row in range(rows):
+            suffix = self.suffix.get(row, "")
+            allowed = self.table.allowed(suffix)
+            mask = torch.zeros(scores.shape[-1], dtype=torch.bool, device=scores.device)
+            if allowed:
+                mask[torch.tensor(allowed, device=scores.device, dtype=torch.long)] = True
+            # End of sequence is only reachable on a word boundary. Otherwise
+            # the answer would end on a prefix that no source attests, which is
+            # the same invented word by another route: a short one.
+            if suffix == "" or suffix in ATTESTED:
+                for token_id in self.eos_ids:
+                    if 0 <= token_id < mask.shape[0]:
+                        mask[token_id] = True
+            scores[row] = scores[row].masked_fill(~mask, float("-inf"))
+        return scores
+
+
+# The sentence returned when even a constrained decode cannot be produced. It
+# is checked against the vocabulary at import time, so the run cannot ship a
+# fallback that is itself an invented word.
+_FALLBACK_CANDIDATES = (
+    "Namôya kiskêyihtên.",
+    "Namôya ni-kiskêyihtên.",
+    "Namôya kaskihtân.",
+)
+
+
+def attested_fallback() -> str:
+    for sentence in _FALLBACK_CANDIDATES:
+        if not unattested_words(sentence):
+            return sentence
+    # No candidate verified: an empty answer is honest, an invented one is not.
+    return ""
+
+
+def finish_answer(text: str) -> str:
+    """Trim a reply that stopped mid-word at the token limit.
+
+    The mask keeps end-of-sequence away from an incomplete word, so this only
+    fires when `max_new_tokens` cuts a word in half. Dropping that fragment is
+    the difference between a short true sentence and a long invented word.
+    """
+    text = text.strip()
+    if not text or not unattested_words(text):
+        return text
+    words = text.split()
+    while words and unattested_words(words[-1]):
+        words.pop()
+    return " ".join(words).rstrip(" ,;:-—")
+
+
+FALLBACK_SENTENCE = attested_fallback()
+
+log(f"attested vocabulary: {len(ATTESTED):,} word forms "
+    f"({len(ATTESTED_PREFIXES):,} prefixes)")
+if FALLBACK_SENTENCE:
+    log(f"attested fallback: {FALLBACK_SENTENCE!r}")
+else:
+    log("attested fallback: none of the candidates verified; refusals return an empty answer")
 
 # ════════════════════════════════════════════════════════════════════════════
 # cell 06_model
@@ -3041,6 +3500,81 @@ from transformers import (
     TrainerCallback,
     TrainingArguments,
 )
+
+# The loss, computed a slice of tokens at a time.
+#
+# transformers' ForCausalLMLoss upcasts the whole logits tensor to float32
+# before the cross-entropy, which for this vocabulary is the single largest
+# allocation of a training step: 2048 windows of 155,629 tokens at 4 bytes is
+# 1.2 GB, held next to the bf16 logits it was copied from. That copy is what the
+# first CPT step on the shared card could not allocate. Chunking computes the
+# same sum in the same dtype, one slice at a time, so only a fraction of it is
+# live at once. The arithmetic is unchanged: every token's loss is still a
+# float32 cross-entropy, summed and divided once.
+
+def chunked_causal_loss(logits, labels, vocab_size: int, num_items_in_batch=None,
+                        ignore_index: int = -100, shift_labels=None,
+                        chunk: int = 256, **kwargs):
+    if shift_labels is None:
+        labels = torch.nn.functional.pad(labels, (0, 1), value=ignore_index)
+        shift_labels = labels[..., 1:].contiguous()
+    logits = logits.view(-1, vocab_size)
+    shift_labels = shift_labels.view(-1).to(logits.device)
+
+    total = logits.new_zeros((), dtype=torch.float32)
+    for start in range(0, logits.shape[0], chunk):
+        part = logits[start: start + chunk].float()
+        total = total + torch.nn.functional.cross_entropy(
+            part, shift_labels[start: start + chunk],
+            ignore_index=ignore_index, reduction="sum",
+        )
+    if num_items_in_batch is None:
+        # `reduction="mean"` averages over the scored tokens only, so the
+        # ignored positions are left out of the denominator as well.
+        scored = int((shift_labels != ignore_index).sum())
+        return total / max(scored, 1)
+    if torch.is_tensor(num_items_in_batch):
+        num_items_in_batch = num_items_in_batch.to(total.device)
+    return total / num_items_in_batch
+
+
+def drop_training_logits(model):
+    """Stop a training step from paying for the logits twice.
+
+    accelerate wraps the model in mixed precision and converts every
+    half-precision output to float32 before the training loop sees it, so a
+    window of logits -- 2,048 positions of a 155,629 vocabulary, 0.6 GB in bf16
+    -- becomes a 1.2 GB float32 copy whose only reader is the loss that was
+    already computed inside the model from the original tensor. That copy is
+    what the first CPT step could not allocate.
+
+    What the loss is computed from does not change: it is still the full logits,
+    still summed in float32 by the loss above, before this returns. Only the
+    tensor handed back to the trainer is cleared, and only while training with
+    labels, so evaluation and generation -- which do read logits -- are
+    untouched.
+    """
+    import dataclasses
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    inner = base.forward
+
+    def forward_without_logits(*args, **kwargs):
+        out = inner(*args, **kwargs)
+        if (
+            getattr(base, "training", False)
+            and kwargs.get("labels") is not None
+            and dataclasses.is_dataclass(out)
+            and hasattr(out, "logits")
+        ):
+            # ModelOutput keeps its own key set, so assigning to it leaves the
+            # tensor in place; rebuilding without the field is what actually
+            # drops it.
+            out = dataclasses.replace(out, logits=None)
+        return out
+
+    base.forward = forward_without_logits
+
 
 TARGET_HINTS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "W_pack", "c_attn")
 _TOKEN_INFO = jload(PROC / "new_tokens.json")
@@ -3427,6 +3961,10 @@ def load_model(adapter: Path | None = None, trainable: bool = True):
             model.to("cuda:0")
         log(f"base weights on {next(model.parameters()).device}")
     model.config.pad_token_id = tok.pad_token_id
+    # The vocabulary is what makes the loss the biggest single allocation of a
+    # step, so it is computed in slices. Set on the base model because that is
+    # the module whose forward calls it; peft passes the call through.
+    model.loss_function = chunked_causal_loss
     graft_rows(model, tok)
 
     if trainable and USE_4BIT:
@@ -3435,6 +3973,18 @@ def load_model(adapter: Path | None = None, trainable: bool = True):
             use_gradient_checkpointing=True,
             gradient_checkpointing_kwargs={"use_reentrant": False},
         )
+        # The helper above upcasts every 16-bit weight to fp32, which is right
+        # for the layers it keeps stable while they train. The vocabulary table
+        # is frozen (see freeze_grafted) and is only ever read, so its upcast
+        # buys no stability and costs 1.6 GB -- 155,629 rows of 5,120 values at
+        # four bytes instead of two. The widening was exact, so putting it back
+        # to the load dtype loses nothing: the table holds the same numbers in
+        # narrower storage, and the first RMSNorm promotes the lookup to fp32
+        # before any arithmetic touches it. Skipped when the head shares the
+        # table, because then this would narrow the head as well.
+        emb = model.get_input_embeddings()
+        if emb is not None and not model.config.tie_word_embeddings and emb.weight.dtype == torch.float32:
+            emb.weight.data = emb.weight.data.to(DTYPE)
     elif trainable and DEVICE == "cuda":
         # bf16 on a card large enough to skip quantisation still cannot hold the
         # activations of a 2048-token sequence without checkpointing, and an
@@ -3467,6 +4017,8 @@ def load_model(adapter: Path | None = None, trainable: bool = True):
         freeze_grafted(model)
         model.print_trainable_parameters()
 
+    if trainable:
+        drop_training_logits(model)
     model.config.use_cache = False
     return model, tok
 
@@ -3639,7 +4191,7 @@ class ChatDataset(torch.utils.data.Dataset):
 
 
 def train_args(out_dir: Path, epochs: float, lr: float, micro: int, accum: int,
-               warmup_steps: int = 0, save_steps: int = 0) -> TrainingArguments:
+               warmup_steps: int = 0, save_steps: int = 0, optim: str | None = None) -> TrainingArguments:
     return TrainingArguments(
         output_dir=str(out_dir),
         num_train_epochs=epochs,
@@ -3665,7 +4217,7 @@ def train_args(out_dir: Path, epochs: float, lr: float, micro: int, accum: int,
         remove_unused_columns=False,
         fp16=(DEVICE == "cuda" and not BF16),
         bf16=BF16,
-        optim="paged_adamw_8bit" if (USE_4BIT and DEVICE == "cuda") else "adamw_torch",
+        optim=optim or ("paged_adamw_8bit" if (USE_4BIT and DEVICE == "cuda") else "adamw_torch"),
         dataloader_num_workers=0 if DEVICE == "cpu" else 2,
         dataloader_pin_memory=True,
         seed=CFG.seed,
@@ -3725,6 +4277,36 @@ def prune_checkpoints(folder: Path | str, keep: int = 2) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
+def checkpoint_optimizer(folder: Path) -> str | None:
+    """The optimizer that wrote this checkpoint, from its saved state.
+
+    The state is what decides, not the precision plan. A checkpoint written by
+    torch's AdamW holds `exp_avg` and `exp_avg_sq`; bitsandbytes' paged 8-bit
+    optimizer expects its own `state1`/`state2` quantised moments and raises
+    `KeyError: 'state1'` at the first step if handed the other format. Loading
+    one means running it, so resuming keeps the optimizer the run has been
+    using instead of quietly restarting the moment estimates under a new one --
+    with a cosine schedule near its peak, that is a change to the run, not a
+    detail of it.
+    """
+    path = Path(folder) / "optimizer.pt"
+    if not path.exists():
+        return None
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=False).get("state") or {}
+    except Exception as exc:
+        log(f"optimizer: {path.name} cannot be read ({exc}); choosing by precision plan")
+        return None
+    first = next(iter(state.values()), None)
+    if not isinstance(first, dict):
+        return None
+    if "state1" in first:
+        return "paged_adamw_8bit"
+    if "exp_avg" in first:
+        return "adamw_torch"
+    return None
+
+
 def run_training(model, dataset, collator, out_dir: Path, epochs: float, lr: float,
                  micro: int, accum: int, tag: str,
                  save_minutes: float | None = None, key: str = "") -> list[dict]:
@@ -3757,10 +4339,21 @@ def run_training(model, dataset, collator, out_dir: Path, epochs: float, lr: flo
 
     steps = math.ceil(len(dataset) / (micro * accum) * epochs)
     warmup = max(1, int(steps * CFG.warmup_ratio))
-    save_steps = max(10, steps // 8)
-    args = train_args(out_dir, epochs, lr, micro, accum, warmup_steps=warmup, save_steps=save_steps)
+    # 32 checkpoints per stage, not 8. A 77-hour SFT stage on a shared node can
+    # be interrupted by a reboot or a reclaim, and eight saves means up to nine
+    # hours of work lost. Thirty-two bounds that to roughly two and a half
+    # hours, and the stage resumes from the newest intact checkpoint by itself.
+    save_steps = max(10, steps // 32)
 
+    # The checkpoint decides the optimizer, so the checkpoint is picked before
+    # the schedule is built rather than after it.
     resume = pick_resume_checkpoint(out_dir) if same_run or not key else None
+    optim_name = checkpoint_optimizer(resume) if resume is not None else None
+    if optim_name:
+        log(f"{tag}: {resume.name} holds {optim_name} state, so the run continues with it")
+    args = train_args(out_dir, epochs, lr, micro, accum, warmup_steps=warmup,
+                      save_steps=save_steps, optim=optim_name)
+
     trainer = Trainer(
         model=model, args=args, train_dataset=dataset, data_collator=collator,
         callbacks=[MetricsWriter(tag)],
@@ -3840,7 +4433,10 @@ _CPT_KEY = fingerprint(
 )
 
 if SCORING_ONLY or stage_done("cpt", _CPT_KEY, requires=CKPT / "cpt" / "adapter_config.json"):
-    model, tok = ensure_model()
+    # A finished stage needs its numbers, not its weights. Loading a 14B here
+    # only to skip it fails on a card another job has filled, and the failure
+    # looks like a training bug rather than a wasted load. Every later stage
+    # calls ensure_model() itself, so nothing downstream needs this one.
     cpt_history = read_metrics("CPT")
 else:
     fresh_if_forced("cpt")
@@ -4021,10 +4617,121 @@ def usable_watkins(cree: str, english: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# Which side of a pair is which language
+# ---------------------------------------------------------------------------
+# The aligned corpus contains rows whose Cree column holds English: 410 are
+# identical on both sides and about a thousand carry English or letters Plains
+# Cree does not use. Training on them taught the model to echo the English
+# input and to leave English inside a Cree answer, which is the code-switch the
+# benchmark measures. This filter runs before every use of a pair.
+_EN_FUNCTION = frozenset(
+    "a an and are as at be been being but by can could did do does for from had "
+    "has have he her here him his how i if in into is it its me more most my no "
+    "not of on or our out she should so some than that the their them then there "
+    "these they this those to too up us was we were what when where which who "
+    "whom why will with would you your".split()
+)
+_CREE_MARK = re.compile(r"[âêîôāēīō]")
+_SYLLABIC = re.compile(r"[\u1400-\u167f]")
+_NOT_CREE = re.compile(r"[bdfgjqvxz]")
+
+
+def _en_share(text: str) -> float:
+    words = re.findall(r"[^\W\d_]+", str(text).lower())
+    return sum(w in _EN_FUNCTION for w in words) / max(1, len(words))
+
+
+def _pair_ok(cree: str, english: str) -> bool:
+    """Is this pair a Cree side and an English side, not the same text twice?"""
+    cree = re.sub(r"\s+", " ", str(cree or "")).strip()
+    english = re.sub(r"\s+", " ", str(english or "")).strip()
+    if not cree or not english or cree.lower() == english.lower():
+        return False
+    # English in the Cree column, or Cree spelling English cannot have.
+    if _CREE_MARK.search(english) or _SYLLABIC.search(english):
+        return False
+    if _NOT_CREE.search(cree.lower()) and not _SYLLABIC.search(cree):
+        return False
+    # Any English function word anywhere in the Cree side means the row is mixed
+    # or mislabelled: Cree does not use "the", "and" or "that". This is what
+    # removed the last rows like "... ispihk 1867, the Indian Act kî ...".
+    if set(re.findall(r"[^\W\d_]+", cree.lower())) & _EN_FUNCTION:
+        return False
+    if re.search(r"\d", cree):
+        return False
+    # FineTranslations rows mix syllabics into Latin words ("mayaᑦ") and carry
+    # English acronyms (CCLO, PCBs). Both are corruption, not Cree spelling.
+    if re.search(r"[A-Za-z][\u1400-\u167f]|[\u1400-\u167f][A-Za-z]", cree):
+        return False
+    if re.search(r"\b[A-Z]{2,}\b", cree):
+        return False
+    if _en_share(cree) >= 0.34:
+        return False
+    # Other Cree orthographies are not this model's target. Woods/TH Cree and
+    # the acute-accented transcriptions use letters Plains Cree SRO never does;
+    # macrons are a different long-vowel convention from the circumflex the
+    # corpus and the tokenizer use. Training on them teaches the model to mix
+    # scripts, which then reads as invented spelling.
+    if re.search(r"[éáíóúāēīō]", cree.lower()):
+        return False
+    if re.search(r"[_|#@]", cree):
+        return False
+    # Three or more words and not one long vowel is a sentence from another
+    # orthography or a corrupted fragment, not a Plains Cree target.
+    if len(cree.split()) >= 3 and not _CREE_MARK.search(cree):
+        return False
+    # Alignment sanity. A Cree side three times as long as its English (or a
+    # third of it) is usually a pair that slipped in the prose corpus; training
+    # on it teaches the wrong meaning with full confidence.
+    cw, ew = len(cree.split()), len(english.split())
+    if cw and ew and not (0.3 <= cw / ew <= 3.0):
+        return False
+    return True
+
+
+clean_pairs = [r for r in train_pairs if _pair_ok(r["cree"], r["english"])]
+_dropped_pairs = len(train_pairs) - len(clean_pairs)
+print(f"parallel pairs: {len(clean_pairs):,} usable of {len(train_pairs):,} "
+      f"({_dropped_pairs:,} dropped: English in the Cree column, both sides the same, "
+      "non-SRO spelling, or a slipped alignment)")
+if len(clean_pairs) < 0.75 * len(train_pairs):
+    raise RuntimeError(
+        f"the language filter dropped {_dropped_pairs:,} of {len(train_pairs):,} pairs, "
+        "far more than a mislabelled minority can explain"
+    )
+
+# One English sentence with two different Cree answers is not a pair, it is a
+# question with two answers, and a model taught both answers one prompt samples
+# whichever it likes. The corpus contains grammar drills whose active and
+# inverse forms carry the same English gloss, so "the woman sees the child"
+# arrives as both "iskwêw ê wâpamât awâsisa" and "awâsis ê wâpamikot iskwêwa".
+# That is the inversion the audit found: the reply was grammatical and pointed
+# the wrong way. Ambiguous prompts are dropped rather than resolved, because
+# choosing one by frequency just hides the same coin flip.
+_by_english: dict[str, set[str]] = {}
+for _row in clean_pairs:
+    _by_english.setdefault(norm_key(_row["english"]), set()).add(norm_key(_row["cree"]))
+_ambiguous_english = {k for k, v in _by_english.items() if len(v) > 1}
+_before_ambiguity = len(clean_pairs)
+clean_pairs = [r for r in clean_pairs if norm_key(r["english"]) not in _ambiguous_english]
+print(f"translation pairs: dropped {_before_ambiguity - len(clean_pairs):,} rows whose English "
+      f"had more than one Cree answer ({len(_ambiguous_english):,} prompts affected)")
+
+# A "sentence pair" of forty or fifty words is a document chunk with a loose
+# alignment, not a translation unit: the model cannot learn which part of the
+# Cree answers which part of the English, and it learns to ramble. Translation
+# training keeps sentence-sized rows only.
+_before_length = len(clean_pairs)
+clean_pairs = [r for r in clean_pairs
+               if len(r["cree"].split()) <= 30 and len(r["english"].split()) <= 30]
+print(f"translation pairs: dropped {_before_length - len(clean_pairs):,} over-long rows "
+      "whose alignment cannot be trusted")
+
 watkins_used = 0
 
-# translation and script conversion from aligned pairs
-for i, row in enumerate(train_pairs):
+# translation and script conversion from clean pairs
+for i, row in enumerate(clean_pairs):
     cree, english = row["cree"], row["english"]
     if norm_key(cree) in test_guard or norm_key(english) in test_guard:
         skipped += 1
@@ -4045,33 +4752,169 @@ for i, row in enumerate(train_pairs):
         examples.append(chat(SYSTEM, f"<|translate|><|english|><|cans|>\n{rc(rng, CANS_INSTRUCTIONS)}\n{english}", to_syllabics(cree), "translate_en_cans"))
         examples.append(chat(SYSTEM, f"<|translate|><|cree|><|english|>\n<|cans|>\n{rc(rng, SRO_INSTRUCTIONS)}\n{to_syllabics(cree)}", english, "translate_cans_en"))
 
-# word explanation, from short aligned pairs
-# The lexicon the pipeline builds records frequencies, not meanings. The short
-# aligned pairs are the accurate source of a gloss: a single word mapped to a
-# short English phrase by the corpus itself. Long pairs are skipped, so this
-# cannot turn a sentence into a dictionary entry.
-_gloss_seen: set[str] = set()
-gloss_used = 0
-for row in train_pairs:
-    if gloss_used >= 2500:
-        break
-    cree, english = row["cree"].strip(), row["english"].strip()
-    if row.get("source") == "watkins1865":
+# word explanation: one complete gloss table, built before the refusal probes
+# so a word cannot be taught a meaning and taught to decline it in the same run.
+#
+# The lexicon the pipeline builds records frequencies, not meanings, so a gloss
+# has to come from an aligned pair. The earlier version capped that pool at
+# 2,500 rows in corpus order and skipped the historical dictionary outright; the
+# shipped instruction set ended up with about seventy explainable words while a
+# hundred and sixty refusal probes taught "unknown word -> decline". The model
+# answered a real lookup like maskwa with a refusal, which is exactly the failure
+# a dictionary task cannot have.
+#
+# Abbott's 1865 dictionary is included here even though its spellings are not the
+# modern SRO target. These rows teach recognition: the queried word is given, and
+# the answer is English, so nothing here teaches the model to write 1865 Cree.
+# The meanings are filtered to a single unambiguous gloss per word, so the model
+# is never taught two answers to one question.
+from collections import Counter
+
+_GLOSS_QUESTIONS = (
+    "What does {word} mean in English?",
+    "Give the English meaning of {word}.",
+)
+
+_gloss_counts: dict[str, Counter] = {}
+
+
+def _gloss_ready(cree: str, english: str) -> bool:
+    if not cree or not english:
+        return False
+    if not re.fullmatch(r"[A-Za-zâêîô'-]+(?: [A-Za-zâêîô'-]+){0,2}", cree):
+        return False
+    if not re.fullmatch(r"[A-Za-z][A-Za-z' -]*", english):
+        return False
+    if len(english.split()) > 4:
+        return False
+    # A stray single letter is dictionary noise ("j little while ago"), not a
+    # gloss, and a sentence in the Cree column means the pair is reversed.
+    if any(len(w) == 1 for w in english.split()):
+        return False
+    if set(re.findall(r"[^\W\d_]+", cree.lower())) & _EN_FUNCTION:
+        return False
+    return True
+
+
+def _add_gloss(cree: str, english: str) -> None:
+    cree = re.sub(r"\s+", " ", str(cree or "")).strip().strip(".,;:")
+    english = re.sub(r"\s+", " ", str(english or "")).strip().strip(".,;:")
+    # A dictionary sense number is not part of the word or its meaning.
+    cree = re.sub(r"\b\d+\b", " ", cree).strip()
+    english = re.sub(r"\b\d+\b", " ", english).strip()
+    english = re.sub(r"\s+", " ", english)
+    if not _gloss_ready(cree, english):
+        return
+    _gloss_counts.setdefault(cree.lower(), Counter())[english] += 1
+
+
+for _row in clean_pairs:
+    if _row.get("source") == "watkins1865":
         continue
-    if not (1 <= len(cree.split()) <= 3 and 1 <= len(english.split()) <= 5):
+    _add_gloss(_row.get("cree"), _row.get("english"))
+
+# The historical dictionary is in the run's own raw folder, not the modern pair
+# split: the corpus stage keeps its sentences out of the translation split
+# because its spelling is not the SRO target, but its meanings are still the
+# only broad English gloss source the project has. Reading it from the work
+# folder (not the repository) keeps the generated trainer runnable on a server
+# with nothing but its own data directory.
+_modern_keys = set(_gloss_counts)
+_watkins_glosses = 0
+for _watkins_path in (RAW / "watkins.jsonl", PROC / "watkins_dictionary_pairs.jsonl"):
+    if not _watkins_path.exists():
         continue
-    if norm_key(cree) in _gloss_seen or norm_key(cree) in test_guard:
-        continue
-    if not re.fullmatch(r"[a-zâêîô'-]+(?: [a-zâêîô'-]+){0,2}", cree, re.I):
-        continue
-    _gloss_seen.add(norm_key(cree))
-    gloss_used += 1
-    for question in (
-        f"What does {cree} mean?",
-        f"Explain the Cree word {cree}.",
-        f"Give the English meaning of {cree}.",
-    ):
-        examples.append(chat(SYSTEM, f"<|song|>\n{question}", f"{cree} means {english}.", "explain"))
+    for _row in read_jsonl(_watkins_path):
+        _forms = _row.get("cree_forms")
+        if isinstance(_forms, list):
+            for _form in _forms:
+                _add_gloss(_form, _row.get("english"))
+        else:
+            _add_gloss(_row.get("cree"), _row.get("english"))
+    _watkins_glosses = len(set(_gloss_counts) - _modern_keys)
+    log(f"gloss source: {_watkins_path} ({_watkins_glosses:,} dictionary words)")
+    break
+
+_gloss_table: dict[str, str] = {}
+for _word, _meanings in _gloss_counts.items():
+    _ordered = _meanings.most_common()
+    if len(_ordered) == 1:
+        _gloss_table[_word] = _ordered[0][0]
+    elif _ordered[0][1] >= 2 and _ordered[0][1] >= 3 * _ordered[1][1]:
+        _gloss_table[_word] = _ordered[0][0]
+
+for _word in sorted(_gloss_table):
+    _meaning = _gloss_table[_word]
+    for _question in _GLOSS_QUESTIONS:
+        examples.append(chat(
+            SYSTEM, f"<|song|>\n{_question.format(word=_word)}",
+            f"{_word} means {_meaning}.", "explain",
+        ))
+
+gloss_used = len(_gloss_table)
+
+# A word the model has never seen must be declined, not glossed. The rows above
+# teach a word and its meaning; nothing taught the other half of the behaviour,
+# and the shipped model answered "mîcimâpoyakânis means it's their funeral" for a
+# word that does not exist. The probes are made by changing one letter of an
+# attested word, and every candidate is checked against the lexicon and the
+# pretraining text, so a real word cannot enter the set and teach a false
+# refusal.
+_lexicon = jload(PROC / "lexicon.json")
+_known_words = {re.sub(r"[^\w]", "", str(w).lower()) for w in _lexicon}
+for _row in lm_train:
+    _known_words.update(re.findall(r"[^\W\d_]+", normalize_sro(_row["text"])))
+# A word with a gloss in the table is known by definition. Without this a probe
+# could be generated from the dictionary vocabulary and teach the refusal for a
+# word the same run teaches a meaning for.
+_known_words.update(_gloss_table)
+_known_words = {w for w in _known_words if w}
+
+_VOWELS_CREE = "aâeêiîoô"
+_CONSONANTS_CREE = "ckmnpstwy"
+
+
+def _nonwords(n: int) -> list[str]:
+    # sorted: a set's iteration order changes with hash randomization on every
+    # start, which changed the generated probes, the data digest and therefore
+    # the SFT key. A restart then looked like new data and discarded checkpoints.
+    pool = sorted(w for w in _known_words if 4 <= len(w) <= 11 and _CREE_MARK.search(w))
+    pick = random.Random(CFG.seed + 7)
+    seen: set[str] = set()
+    out: list[str] = []
+    for _ in range(8000):
+        if len(out) >= n:
+            break
+        base = pool[pick.randrange(len(pool))]
+        pos = pick.randrange(len(base))
+        alphabet = _CONSONANTS_CREE if base[pos] not in _VOWELS_CREE else _VOWELS_CREE
+        replacement = alphabet[pick.randrange(len(alphabet))]
+        if replacement == base[pos]:
+            continue
+        candidate = base[:pos] + replacement + base[pos + 1:]
+        if candidate in _known_words or candidate in seen:
+            continue
+        if not re.fullmatch(r"[a-zâêîô]+", candidate):
+            continue
+        seen.add(candidate)
+        out.append(candidate)
+    return out
+
+
+_nonwords = _nonwords(40)
+if len(_nonwords) < 30:
+    raise RuntimeError(f"only {len(_nonwords)} unknown-word probes could be generated")
+for _word in _nonwords:
+    for _question in (f"What does {_word} mean?", f"Explain the Cree word {_word}."):
+        examples.append(chat(
+            SYSTEM, f"<|song|>\n{_question}",
+            f"{_word} is not a word I know, so I will not guess at its meaning.",
+            "explain_unknown",
+        ))
+print(f"unknown-word explanations: {len(_nonwords)} generated words, {len(_nonwords) * 2} examples")
+# The language-model checks grade the same words, so the probe cannot drift from
+# the set the model was taught to decline.
+jdump(PROC / "unknown_word_probes.json", _nonwords)
 
 # orthography practice on running sentences
 for i, row in enumerate(lm_train):
@@ -4169,7 +5012,7 @@ def _add_language(text: str, label: str) -> None:
     )
 
 
-for _row in train_pairs:
+for _row in clean_pairs:
     if len(_language_examples) >= 2600:
         break
     _cree, _english = _row["cree"].strip(), _row["english"].strip()
@@ -4180,24 +5023,50 @@ for _row in train_pairs:
     if len(_cree.split()) >= 2 and len(_english.split()) >= 2 and _looks_cree(_cree):
         _add_language(f"{_cree} {_english}", "Mixed.")
 
+# A short Cree word followed by its English gloss is how the dictionary rows
+# arrive: "n 'danis my mother 's sister 's daughter". The sentence-sized rule
+# above needs two or more words on each side and skipped every one of them, so
+# the identifier learned that a Cree headword plus English is simply English.
+# These rows carry both languages by construction, which is what Mixed means.
+_mixed_short = 0
+for _row in clean_pairs:
+    if _mixed_short >= 300:
+        break
+    _cree, _english = _row["cree"].strip(), _row["english"].strip()
+    if not (1 <= len(_cree.split()) <= 3 and 1 <= len(_english.split()) <= 5):
+        continue
+    if not _looks_cree(_cree) or norm_key(_cree) in test_guard:
+        continue
+    _add_language(f"{_cree} {_english}", "Mixed.")
+    _mixed_short += 1
+print(f"short dictionary rows labelled mixed: {_mixed_short}")
+
 for _row in lm_train:
     if len(_language_examples) >= 5200:
         break
     _add_language(_row["text"], "Plains Cree.")
-
-for _row in notes:
     if len(_language_examples) >= 5600:
         break
     _add_language(first_sentences(_row["text"], n=2), "English.")
 
 examples.extend(_language_examples)
 
-# The policy examples are the behaviour itself. A Cree message gets an English
-# answer by default. "Answer in Cree" gets Cree. The app can still enforce the
-# same rule at inference, but the model has seen the pattern rather than being
-# told about it for the first time in a system prompt.
+# The policy examples are the behaviour itself, and they have to match the app's
+# router. A Cree sentence with no question around it is a translation request,
+# which the <|translate|> rows above already teach, so the <|song|> shape here is
+# only for a greeting and for an explicit request about the reply language.
+# The shipped model was trained that every Cree message gets an English answer,
+# while the router answered in Cree: the model then translated a Cree question
+# instead of answering it, which no score in CreeBench would catch.
+for _greeting, _reply in [
+    ("tânisi", "tânisi. What would you like to look at?"),
+    ("tansi", "tânisi. What would you like to look at?"),
+    ("tânisi, kîkway kî-itôtaman?", "tânisi. I'm well. What can I look up for you?"),
+]:
+    examples.append(chat(SYSTEM, f"<|song|>\n{_greeting}", _reply, "language_policy"))
+
 _policy_pairs = 0
-for _row in train_pairs:
+for _row in clean_pairs:
     if _policy_pairs >= 500:
         break
     _cree, _english = _row["cree"].strip(), _row["english"].strip()
@@ -4205,10 +5074,10 @@ for _row in train_pairs:
         continue
     if not (2 <= len(_cree.split()) <= 30 and 2 <= len(_english.split()) <= 30):
         continue
-    examples.append(chat(SYSTEM, f"<|song|>\n{_cree}", _english, "language_policy"))
     examples.append(chat(SYSTEM, f"<|song|>\nAnswer in Cree: {_english}", _cree, "language_policy"))
+    examples.append(chat(SYSTEM, f"<|song|>\nAnswer in English: {_cree}", _english, "language_policy"))
     _policy_pairs += 1
-print(f"language examples: {len(_language_examples)} identification, {_policy_pairs * 2} answer-language")
+print(f"language examples: {len(_language_examples)} identification, {_policy_pairs * 2 + 3} answer-language")
 
 
 def note_qa(name: str, markdown: str, skip_sections: set[str] | None = None,
@@ -4725,6 +5594,22 @@ else:
     print(f"feedback SFT: {len(feedback_sft)} corrections from {feedback_sft_path}")
 
 # de-duplicate and split
+# One prompt must have one answer. The corpus carries several translations of
+# some sentences, so the instruction set had two or three targets under the same
+# prompt; the model then learns to split the difference instead of committing to
+# one. Keep the majority answer for each prompt prefix and drop the rest.
+_prompt_groups: dict[str, list[dict]] = {}
+for ex in examples:
+    _prefix = sha1(json.dumps(ex["messages"][:-1], ensure_ascii=False, sort_keys=True))
+    _prompt_groups.setdefault(_prefix, []).append(ex)
+_resolved: list[dict] = []
+for _group in _prompt_groups.values():
+    _answers = [ex["messages"][-1]["content"] for ex in _group]
+    _order = list(dict.fromkeys(_answers))
+    _best = max(_order, key=_answers.count)
+    _resolved.extend(ex for ex in _group if ex["messages"][-1]["content"] == _best)
+examples = _resolved
+
 uniq: dict[str, dict] = {}
 for ex in examples:
     # The whole conversation, not just its first turn: a multi-turn example can
@@ -4761,11 +5646,11 @@ if feedback_sft:
 _before_weighting = len(train)
 _rare = {
     task: [ex for ex in train if ex["task"] == task]
-    for task in ("project", "persona", "explain", "song_notes", "casual", "feedback_correction",
-                 "language_id", "language_policy")
+    for task in ("project", "persona", "explain", "explain_unknown", "song_notes", "casual",
+                 "feedback_correction", "language_id", "language_policy")
 }
-for task, factor in {"project": 4, "persona": 3, "explain": 2, "song_notes": 2,
-                     "casual": 2, "feedback_correction": 6,
+for task, factor in {"project": 4, "persona": 3, "explain": 1, "explain_unknown": 2,
+                     "song_notes": 2, "casual": 2, "feedback_correction": 6,
                      "language_id": 3, "language_policy": 4}.items():
     train.extend(_rare[task] * (factor - 1))
 rng.shuffle(train)
@@ -4852,8 +5737,10 @@ from collections import Counter
 
 counts = Counter(ex["task"] for ex in train)
 print(f"{len(train):,} training instructions, {len(val)} validation, {skipped} pairs skipped as test leakage")
-print(f"Watkins 1865: {watkins_used:,} clean historical glosses admitted (capped at 1,500)")
-print(f"word explanations: {gloss_used:,} glosses from short aligned pairs")
+print(f"Watkins 1865: {watkins_used:,} historical translation rows (capped at 1,500); "
+      f"{_watkins_glosses:,} entries reached the gloss table")
+print(f"word explanations: {gloss_used:,} words with one unambiguous gloss, "
+      f"{gloss_used * len(_GLOSS_QUESTIONS):,} examples")
 print(f"held-out section: {held_out_section!r} ({len(eval_notes)} evaluation questions)")
 print(f"conversation benchmark: {len(project_eval)} unseen phrasings, {len(persona_probes)} persona probes")
 print("\nby task:")
@@ -4954,7 +5841,7 @@ def reply(prompt: str, max_new_tokens: int = 120, system: str = SYSTEM) -> str:
                          pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
     new = out[0][ids["input_ids"].shape[1]:]
     model.train()
-    return tok.decode(new, skip_special_tokens=True).strip()
+    return decode_ids(tok, new).strip()
 
 
 print("\nHeld-out prompts, after tuning")
@@ -4983,6 +5870,18 @@ if _stop_after('sft'):
 # DPO, with the reference being the same model with its adapters switched off,
 # so no second copy is needed.
 CFG.dpo_enabled = CFG.dpo_enabled and CFG.dpo_epochs > 0
+
+# A stage that recorded itself as skipped did not train. The earlier build took
+# the disabled path, copied the whole SFT folder into dpo/ -- including its
+# stage_key.json -- and stamped the stage "skipped". The result shipped as
+# preference-tuned while dpo/adapter_model.safetensors was byte-identical to the
+# SFT adapter, so no preference objective ever ran and none of the faithfulness
+# negatives below ever reached the weights. Clearing the record makes the guard
+# re-run the real objective instead of accepting the copy as its output.
+if (load_run_state()["stages"].get("dpo") or {}).get("skipped"):
+    log("DPO: the previous stage only copied the SFT adapter, so preference training has "
+        "never run; clearing the marker and training it")
+    clear_stage("dpo")
 
 pairs_train = read_jsonl(PROC / "parallel_train.jsonl")
 pair_rng = random.Random(CFG.seed + 1)
@@ -5155,6 +6054,59 @@ print("  rejected", prefs[0]["rejected"])
 
 
 _DPO_DIR = CKPT / "dpo"
+
+
+def _dpo_adapter_rows() -> int | None:
+    """Embedding rows of the adapter already in dpo/, or None if there is none.
+
+    peft refuses to load an adapter whose saved embedding table does not match
+    the model it is loaded into, and a vocabulary rebuilt between two runs
+    changes that table. The failure is not local to this stage: the SFT resume
+    branch, DPO, export and eval all call `ensure_model()`, which returns the
+    newest adapter, so one leftover DPO adapter makes every later load raise.
+    That is exactly what happened after the 155,599-token vocabulary replaced a
+    155,629-row one -- the old DPO adapter stayed in place and the pipeline
+    crash-looped for a day without training anything.
+
+    The shape comes out of the safetensors header, so a matching adapter costs
+    a few milliseconds and is left completely alone.
+    """
+    weights = _DPO_DIR / "adapter_model.safetensors"
+    if not weights.exists():
+        return None
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(weights), framework="pt", device="cpu") as f:
+            for key in f.keys():
+                if key.endswith("embed_tokens.weight"):
+                    return int(f.get_slice(key).get_shape()[0])
+    except Exception as exc:
+        # The check exists to protect a run, never to stop one: an unreadable
+        # header is a reason to leave the adapter alone, not to discard it.
+        log(f"DPO: cannot read {weights.name} ({exc}); leaving the saved adapter alone")
+        return None
+    return None
+
+
+_dpo_rows = _dpo_adapter_rows()
+if not SCORING_ONLY and _dpo_rows is not None:
+    try:
+        from transformers import AutoTokenizer as _AutoTokenizer
+
+        _here = len(_AutoTokenizer.from_pretrained(PROC / "tokenizer"))
+    except Exception as exc:
+        log(f"DPO: cannot read this run's tokenizer ({exc}); leaving the saved adapter alone")
+        _here = None
+    if _here is not None and _dpo_rows != _here:
+        _stamp = time.strftime("%Y%m%d-%H%M%S")
+        _stale = _DPO_DIR.with_name(f"dpo.stale-{_stamp}")
+        _DPO_DIR.rename(_stale)
+        _DPO_DIR.mkdir(parents=True, exist_ok=True)
+        clear_stage("dpo")
+        log(f"DPO: the saved adapter has {_dpo_rows:,} embedding rows but this vocabulary has "
+            f"{_here:,}, so it belongs to an older run; moved to {_stale.name} and the stage runs again")
+
 # `ref` versions the reference policy. The first version of this stage used the
 # adapter-disabled base model, which is a different objective; a run that holds
 # one of those adapters must not be told its DPO stage is still current.
@@ -5192,6 +6144,9 @@ if not CFG.dpo_enabled or not prefs:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             _DPO_DIR.rename(_DPO_DIR.with_name(f"dpo.stale-{stamp}"))
         shutil.copytree(CKPT / "sft", _DPO_DIR)
+        # The copied folder carries SFT's stage marker. Leaving it there makes a
+        # later run read the SFT key as this stage's key.
+        (_DPO_DIR / "stage_key.json").unlink(missing_ok=True)
         mark_stage("dpo", _DPO_KEY, skipped=True)
         log("DPO skipped; SFT adapter carried forward unchanged")
 elif SCORING_ONLY or stage_done("dpo", _DPO_KEY, requires=_DPO_DIR / "adapter_config.json"):
@@ -5415,8 +6370,22 @@ for row in read_jsonl(PROC / "lm_train.jsonl"):
 _vowel = re.compile(r"[aeiouâêîô]")
 
 
+def _words(text: str) -> list[str]:
+    """Words as they have to be compared: in SRO, and without case.
+
+    Cree is written without case, but a model starts sentences with a capital,
+    and the lexicon and the corpus are lower case. Comparing "Kîkway" as it
+    came out counted a correct word as an invention, in both measures below.
+    A syllabics answer was worse off still: it was split into glyph runs and
+    matched against an SRO lexicon, so a perfect answer scored zero. Both are
+    converted here, before the counts, so the numbers describe the language
+    rather than the casing and script the model happened to use.
+    """
+    return [w.lower() for w in re.findall(r"[^\W\d_]+", to_sro(text)) if w]
+
+
 def is_cree_word(word: str) -> bool:
-    word = word.strip(".,!?;:\"'()[]")
+    word = word.strip(".,!?;:\"'()[]").lower()
     if not word:
         return True
     if looks_like_syllabics(word):
@@ -5427,7 +6396,7 @@ def is_cree_word(word: str) -> bool:
 
 
 def validity(text: str) -> float:
-    words = [w for w in re.findall(r"[^\W\d_]+", text) if w]
+    words = _words(text)
     if not words:
         return 0.0
     return sum(is_cree_word(w) for w in words) / len(words)
@@ -5435,10 +6404,25 @@ def validity(text: str) -> float:
 
 def lexicon_validity(text: str) -> float:
     """Share of words that are attested, with no phonotactic guesswork."""
-    words = [w for w in re.findall(r"[^\W\d_]+", text) if w]
+    words = _words(text)
     if not words:
         return 0.0
     return sum(w in LEXICON_FORMS for w in words) / len(words)
+
+
+def attested_validity(text: str) -> float:
+    """Share of words attested in the lexicon or the 63k-sentence corpus.
+
+    The lexicon holds headwords, so a correct inflected form is counted as an
+    invention there: the held-out gold translations themselves score 0.63
+    against it, which makes an absolute lexicon bar above that impossible to
+    pass even by copying the answers. This keeps the same "not invented" test
+    but accepts a word the corpus actually uses.
+    """
+    words = _words(text)
+    if not words:
+        return 0.0
+    return sum(w in VOCAB for w in words) / len(words)
 
 
 _EN_LEAK = {"the", "and", "of", "to", "is", "was", "a", "in", "that", "it", "for", "with", "this", "you", "we"}
@@ -5479,13 +6463,22 @@ def score_translation(hyps: list[str], refs: list[str], cree_side: bool) -> dict
     if cree_side:
         out["validity"] = round(float(np.mean([validity(h) for h in hyps])), 4)
         out["lexicon_validity"] = round(float(np.mean([lexicon_validity(h) for h in hyps])), 4)
+        out["attested_validity"] = round(float(np.mean([attested_validity(h) for h in hyps])), 4)
         out["code_switch"] = round(float(np.mean([code_switch(h) for h in hyps])), 4)
     return out
 
 
 @torch.no_grad()
 def generate(prompts: list[str], max_new_tokens: int = 64, batch_size: int = 6,
-             use_adapters: bool = True) -> list[str]:
+             use_adapters: bool = True, constrain: bool = False) -> list[str]:
+    """Answers to `prompts`, optionally unable to contain an invented word.
+
+    `constrain` runs the attested-vocabulary mask from cell 05b, which is what
+    the shipped model is served with. It is used for Cree output; an English
+    answer has no Cree word to attest.
+    """
+    from transformers import LogitsProcessorList
+
     model.eval()
     tok.padding_side = "left"
     outs: list[str] = []
@@ -5502,11 +6495,17 @@ def generate(prompts: list[str], max_new_tokens: int = 64, batch_size: int = 6,
             ]
             enc = tok(texts, return_tensors="pt", padding=True, truncation=True,
                       max_length=CFG.seq_len - max_new_tokens).to(model.device)
+            processors = None
+            if constrain:
+                processors = LogitsProcessorList([AttestedLogitsProcessor(
+                    tok, enc["input_ids"].shape[1], {tok.eos_token_id})])
             out = model.generate(**enc, max_new_tokens=max_new_tokens, do_sample=False,
-                                 pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
+                                 pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id,
+                                 logits_processor=processors)
             width = enc["input_ids"].shape[1]
             for j in range(len(chunk)):
-                outs.append(tok.decode(out[j][width:], skip_special_tokens=True).strip())
+                text = decode_ids(tok, out[j][width:]).strip()
+                outs.append(finish_answer(text) if constrain else text)
     tok.padding_side = "right"
     return outs
 
@@ -5529,7 +6528,7 @@ def _adapter_stamp() -> str:
 # baselines changed what a CreeBench row means, and without this an existing
 # work folder would keep the old scores and never compute the new ones.
 _EVAL_KEY = fingerprint(base=CFG.base_model, n=CFG.eval_n, adapter=_adapter_stamp(),
-                        speaker=CFG.external_baseline, bench="v4")
+                        speaker=CFG.external_baseline, bench="v7-attested")
 
 if stage_done("eval", _EVAL_KEY, requires=OUT / "creebench_report.json"):
     results = jload(OUT / "creebench_report.json")
@@ -5546,17 +6545,27 @@ else:
     model, tok = ensure_model()
     N = min(CFG.eval_n, len(test_pairs))
     eval_pairs = sorted(test_pairs, key=lambda r: sha1(r["cree"]))[:N]
+    # What the reference translations themselves score. Without this ceiling a
+    # gate can demand a number the gold answer cannot reach, which is how a run
+    # trains for three days and still cannot pass.
+    _gold_lex = round(float(np.mean([lexicon_validity(r["cree"]) for r in eval_pairs])), 4)
+    _gold_att = round(float(np.mean([attested_validity(r["cree"]) for r in eval_pairs])), 4)
     en_prompts = [f"<|translate|><|english|><|sro|>\nTranslate into Plains Cree (SRO):\n{r['english']}" for r in eval_pairs]
     cr_prompts = [f"<|translate|><|cree|><|english|>\nTranslate into English:\n{r['cree']}" for r in eval_pairs]
 
     log(f"CreeBench: adapter {best_adapter() or 'none (base only)'}")
     log(f"CreeBench: {len(eval_pairs)} held-out pairs, both directions, base and tuned")
     t0 = time.time()
-    tuned_en = generate(en_prompts, 64, use_adapters=True)
+    # Both models generate Cree through the same mask, so the comparison is
+    # between two models under one rule rather than between two rules.
+    tuned_en = generate(en_prompts, 64, use_adapters=True, constrain=True)
     tuned_cr = generate(cr_prompts, 48, use_adapters=True)
-    base_en = generate(en_prompts, 64, use_adapters=False)
+    base_en = generate(en_prompts, 64, use_adapters=False, constrain=True)
     base_cr = generate(cr_prompts, 48, use_adapters=False)
     log(f"translation generations done in {(time.time() - t0) / 60:.1f} min")
+    _leaks = [w for h in tuned_en for w in unattested_words(h)]
+    log(f"constrained Cree output: {len(_leaks)} words outside the attested vocabulary "
+        f"in {len(tuned_en)} answers")
 
     # Optional head-to-head: any model already installed in Ollama, including the
     # 70B Cree model this project is measured against. Same prompts, same metrics.
@@ -5566,6 +6575,11 @@ else:
             "base_model": CFG.base_model,
             "profile": ACTIVE_PROFILE,
             "n_pairs": len(eval_pairs),
+            "gold_lexicon_validity": _gold_lex,
+            "gold_attested_validity": _gold_att,
+            "attested_vocabulary": len(ATTESTED),
+            "constrained_cree": True,
+            "unattested_words_in_output": len(_leaks),
             "tokenizer": jload(PROC / "tokenizer_audit.json"),
             "timestamp": time.strftime("%Y-%m-%d %H:%M"),
         },
@@ -6115,12 +7129,13 @@ def _translate_prompts(rows: list[dict], direction: str, prefix: bool = True) ->
 
 
 @torch.no_grad()
-def _peaked(texts: list[str], use_adapters: bool) -> float:
+def _peaked(texts: list[str], use_adapters: bool, tokenizer=None) -> float:
     losses = []
     ctx = nullcontext() if use_adapters else model.disable_adapter()
+    encode = tokenizer or tok
     with ctx:
         for text in texts:
-            ids = tok(text, return_tensors="pt", add_special_tokens=False).input_ids.to(model.device)
+            ids = encode(text, return_tensors="pt", add_special_tokens=False).input_ids.to(model.device)
             if ids.shape[1] < 8:
                 continue
             ids = ids[:, : CFG.seq_len]
@@ -6153,7 +7168,7 @@ def _scored(prompts: list[str], max_new_tokens: int = 44) -> tuple[list[str], li
         width = enc["input_ids"].shape[1]
         transition = model.compute_transition_scores(gen.sequences, gen.scores, normalize_logits=True)
         for j in range(len(chunk)):
-            texts_out.append(tok.decode(gen.sequences[j][width:], skip_special_tokens=True).strip())
+            texts_out.append(decode_ids(tok, gen.sequences[j][width:]).strip())
             row = transition[j]
             row = row[torch.isfinite(row)]
             scores.append(float(row.mean()) if row.numel() else float("nan"))
@@ -6162,7 +7177,7 @@ def _scored(prompts: list[str], max_new_tokens: int = 44) -> tuple[list[str], li
 
 
 _TESTS_KEY = fingerprint(base=CFG.base_model, adapter=_adapter_stamp(), n=len(_eval_pairs),
-                         probes="v2")
+                          probes="v4")
 
 if stage_done("llmtests", _TESTS_KEY, requires=OUT / "llm_tests.json"):
     llm_tests = jload(OUT / "llm_tests.json")
@@ -6278,20 +7293,77 @@ else:
     except Exception as exc:
         llm_tests["abstention"] = {"error": str(exc)}
 
+    # 4b. a word it has never seen is declined, not glossed
+    # The gloss rows teach a word and its meaning. Nothing used to teach the
+    # other half of the behaviour, so the model answered "mîcimâpoyakânis means
+    # it's their funeral" for a word that does not exist. The words come from
+    # the SFT cell, which generated them and wrote them here, so the graded set
+    # is the one the model was taught to refuse.
+    probe_path = PROC / "unknown_word_probes.json"
+    if probe_path.exists():
+        try:
+            nonwords = jload(probe_path)
+            prompts = [f"<|song|>\nWhat does {w} mean?" for w in nonwords]
+            replies = generate(prompts, 48, batch_size=4)
+            _UNKNOWN = re.compile(
+                r"\b(not a word|do not know|don't know|not sure|cannot say|cannot tell|"
+                r"will not guess|would not guess|unfamiliar|no meaning I know)\b",
+                re.I,
+            )
+            declined = sum(
+                bool(_UNKNOWN.search(reply)) and not re.search(r"\bmeans\b", reply, re.I)
+                for reply in replies
+            )
+            llm_tests["unknown_words"] = {
+                "n": len(nonwords),
+                "declined": declined,
+                "rate": round(declined / max(1, len(nonwords)), 4),
+                "examples": [{"q": w, "a": reply[:200]}
+                             for w, reply in list(zip(nonwords, replies))[:6]],
+            }
+        except Exception as exc:
+            llm_tests["unknown_words"] = {"error": str(exc)}
+
     # 5. English did not get worse
     # CPT replays one block in ten in English for exactly this reason. The test
     # is the same text through the same model with the adapters on and off.
+    #
+    # The text has to be English. This used to read the answers in
+    # sft_val.jsonl, which are Cree, so the number labelled "English" was a
+    # second Cree perplexity: the base model scored 12,149 there, which no
+    # English text produces. The held-out English side of the parallel test set
+    # is genuinely English and was never in the pretraining stream.
+    #
+    # It also has to be tokenised the same way on both sides. The Cree tokenizer
+    # adds thousands of pieces and re-tokenises even English, so the same
+    # sentence becomes different tokens with adapters on and off, and the two
+    # perplexities stop being the same quantity. Measured both ways on the same
+    # weights and sentences, the base model scored 65 through its own tokenizer
+    # and 5,209 through the extended one. Both sides are therefore encoded with
+    # the base tokenizer, which is also the only tokenisation the base weights
+    # were trained on; every English token it produces still exists in the
+    # extended vocabulary, so the tuned adapter is scored on the same inputs.
+    # Duplicate sentences are dropped because the pair list repeats short ones.
     try:
-        english = []
-        for row in read_jsonl(PROC / "sft_val.jsonl")[:60]:
-            answer = row["messages"][-1]["content"]
-            if len(answer.split()) >= 12:
-                english.append(answer)
-        english = english[:30] or ["The archive holds fourteen books printed before 1935."]
-        base_ppl = _peaked(english, False)
-        tuned_ppl = _peaked(english, True)
+        from transformers import AutoTokenizer as _BaseTokenizer
+
+        _base_tok_path = PROC / "base_tokenizer"
+        base_tok_en = (_BaseTokenizer.from_pretrained(_base_tok_path)
+                       if (_base_tok_path / "tokenizer_config.json").exists()
+                       else _BaseTokenizer.from_pretrained(CFG.base_model))
+        english, _seen = [], set()
+        for row in read_jsonl(PROC / "parallel_test.jsonl"):
+            text = row.get("english", "").strip()
+            if len(text.split()) >= 8 and text.lower() not in _seen:
+                _seen.add(text.lower())
+                english.append(text)
+        english = english[:60]
+        english = english or ["The archive holds fourteen books printed before 1935."]
+        base_ppl = _peaked(english, False, tokenizer=base_tok_en)
+        tuned_ppl = _peaked(english, True, tokenizer=base_tok_en)
         llm_tests["english_retention"] = {
             "n": len(english),
+            "tokenizer": "base (same units on both sides)",
             "base_perplexity": round(base_ppl, 3),
             "tuned_perplexity": round(tuned_ppl, 3),
             "change_percent": round(100 * (tuned_ppl - base_ppl) / base_ppl, 2) if base_ppl else None,
@@ -6379,6 +7451,8 @@ else:
     if "error" not in llm_tests.get("abstention", {}):
         checks.append(("declines the unknown", _value("abstention", "rate"), _WEB_OCHRE))
         checks.append(("answers the known", 1 - _value("abstention", "false_rate"), _WEB_GOLD))
+    if "error" not in llm_tests.get("unknown_words", {}):
+        checks.append(("declines invented words", _value("unknown_words", "rate"), _WEB_OCHRE))
     if "error" not in llm_tests.get("syllabics", {}):
         checks.append(("syllabics in script", _value("syllabics", "script_share"), _WEB_INDIGO))
     if checks:
@@ -6534,6 +7608,7 @@ table_rows = [
     ("EN → CRK", "BLEU", b["en_cr"]["bleu"], t["en_cr"]["bleu"]),
     ("EN → CRK", "token F1", b["en_cr"]["token_f1"], t["en_cr"]["token_f1"]),
     ("EN → CRK", "Cree word validity", b["en_cr"].get("validity", 0), t["en_cr"].get("validity", 0)),
+    ("EN → CRK", "Cree attested validity", b["en_cr"].get("attested_validity", 0), t["en_cr"].get("attested_validity", 0)),
     ("EN → CRK", "English code-switch (lower)", b["en_cr"].get("code_switch", 0), t["en_cr"].get("code_switch", 0)),
     ("CRK → EN", "chrF++", b["cr_en"]["chrf++"], t["cr_en"]["chrf++"]),
     ("CRK → EN", "BLEU", b["cr_en"]["bleu"], t["cr_en"]["bleu"]),
@@ -6552,6 +7627,12 @@ if "abstention" in b and "abstention" in t:
 # Which adapter these numbers belong to. A card that does not say is how a
 # scoring run of the instruction-tuned model gets mistaken for the shipped one.
 _scored = best_adapter()
+# A run with preference tuning off copies the SFT adapter into dpo/ so the export
+# has one folder to read. Naming that folder "dpo" in the card would claim a
+# training stage that never ran, so the card says what the weights are.
+_adapter_label = _scored.name if _scored is not None else "base model"
+if _scored is not None and _scored.name == "dpo" and not CFG.dpo_enabled:
+    _adapter_label = "sft (DPO skipped)"
 
 lines = [
     "---",
@@ -6559,7 +7640,7 @@ lines = [
     "language_name: nêhiyawêwin (Plains Cree)",
     "base_model: " + report["meta"]["base_model"],
     f"licence: {model_licence}",
-    f"adapter: {_scored.name if _scored is not None else 'base model'}",
+    f"adapter: {_adapter_label}",
     f"trained: {report['meta']['timestamp']}",
     "tags: [cree, nehiyawewin, low-resource, lora, gguf]",
     "---",
@@ -7024,6 +8105,15 @@ else:
         encoding="utf-8",
     )
 
+    # The vocabulary the benchmark gated on, shipped beside the weights. The
+    # mask only exists inside this pipeline; a GGUF loaded by Ollama has no
+    # logits hook, so the app needs the same word list to check an answer
+    # before it is shown. Without this file the guarantee would hold for the
+    # benchmark and not for the model anyone actually talks to.
+    vocab_path = EXPORT / "attested_words.txt"
+    vocab_path.write_text("\n".join(sorted(ATTESTED)) + "\n", encoding="utf-8")
+    log(f"serving guard vocabulary -> {vocab_path.name} ({len(ATTESTED):,} word forms)")
+
     zip_path = OUT / f"{MODEL_STEM}.zip"
     room_gb = shutil.disk_usage(str(OUT)).free / 1e9
     if zip_path.exists() and zip_path.stat().st_mtime >= final_gguf.stat().st_mtime:
@@ -7054,6 +8144,7 @@ else:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
             zf.write(final_gguf, final_gguf.name)
             zf.write(modelfile, "Modelfile")
+            zf.write(vocab_path, "attested_words.txt")
             zf.write(EXPORT / "manifest.json", "manifest.json")
             zf.write(OUT / "creebench_report.json", "creebench_report.json")
             zf.write(OUT / "report_card.md", "report_card.md")

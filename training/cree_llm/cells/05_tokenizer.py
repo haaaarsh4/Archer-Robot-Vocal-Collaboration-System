@@ -215,3 +215,48 @@ else:
 
     mark_stage("tokenizer", _TOKENIZER_KEY, tokens=len(new_tokens),
                fertility_drop_percent=round(100 * (1 - new_metrics["fertility"] / base_only_metrics["fertility"]), 1))
+
+
+# ---------------------------------------------------------------------------
+# Decoding, without mangling the long vowels
+# ---------------------------------------------------------------------------
+# The base vocabulary is byte-level BPE, so the tokenizer's decoder is a
+# ByteLevel decoder: it expects each piece in its escaped form and turns it back
+# into bytes. The Cree pieces were added as ordinary strings, already in their
+# final form. Handing one to the ByteLevel decoder re-reads "â" (U+00E2) as a
+# stray UTF-8 byte and emits U+FFFD, so `tok.decode` turned "tânastek" into
+# "t<U+FFFD>nastek" while the token itself was correct.
+#
+# The weights were never affected -- ids are what training uses, and llama.cpp
+# writes the stored string verbatim, which is why the GGUF was clean. What was
+# affected is every score read back through HF: the CreeBench hypothesis text,
+# and therefore lexicon validity, were measured on corrupted strings. That made
+# a correct model look worse than it was and a lexicon bar unreachable.
+#
+# This decodes the added range by its stored string and everything else with the
+# tokenizer's own decoder, and it round-trips exactly on held-out Cree.
+_ADDED_START = int(jload(PROC / "new_tokens.json").get("new_token_start", 0))
+_STRUCTURAL = frozenset({"<|endoftext|>", "<|im_start|>", "<|im_end|>"})
+
+
+def decode_ids(tok, ids) -> str:
+    """Decode ids, keeping added Cree tokens in their original spelling."""
+    out: list[str] = []
+    buf: list[int] = []
+
+    def _flush() -> None:
+        if buf:
+            out.append(tok.decode(buf, skip_special_tokens=True))
+            buf.clear()
+
+    for raw in ids:
+        i = int(raw)
+        if i >= _ADDED_START and str(tok.convert_ids_to_tokens(i)) not in _STRUCTURAL:
+            _flush()
+            out.append(str(tok.convert_ids_to_tokens(i)))
+        elif i >= _ADDED_START:
+            _flush()
+        else:
+            buf.append(i)
+    _flush()
+    return "".join(out)

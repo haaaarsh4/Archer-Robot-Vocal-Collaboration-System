@@ -157,12 +157,13 @@ def _translate_prompts(rows: list[dict], direction: str, prefix: bool = True) ->
 
 
 @torch.no_grad()
-def _peaked(texts: list[str], use_adapters: bool) -> float:
+def _peaked(texts: list[str], use_adapters: bool, tokenizer=None) -> float:
     losses = []
     ctx = nullcontext() if use_adapters else model.disable_adapter()
+    encode = tokenizer or tok
     with ctx:
         for text in texts:
-            ids = tok(text, return_tensors="pt", add_special_tokens=False).input_ids.to(model.device)
+            ids = encode(text, return_tensors="pt", add_special_tokens=False).input_ids.to(model.device)
             if ids.shape[1] < 8:
                 continue
             ids = ids[:, : CFG.seq_len]
@@ -195,7 +196,7 @@ def _scored(prompts: list[str], max_new_tokens: int = 44) -> tuple[list[str], li
         width = enc["input_ids"].shape[1]
         transition = model.compute_transition_scores(gen.sequences, gen.scores, normalize_logits=True)
         for j in range(len(chunk)):
-            texts_out.append(tok.decode(gen.sequences[j][width:], skip_special_tokens=True).strip())
+            texts_out.append(decode_ids(tok, gen.sequences[j][width:]).strip())
             row = transition[j]
             row = row[torch.isfinite(row)]
             scores.append(float(row.mean()) if row.numel() else float("nan"))
@@ -204,7 +205,7 @@ def _scored(prompts: list[str], max_new_tokens: int = 44) -> tuple[list[str], li
 
 
 _TESTS_KEY = fingerprint(base=CFG.base_model, adapter=_adapter_stamp(), n=len(_eval_pairs),
-                         probes="v2")
+                          probes="v4")
 
 if stage_done("llmtests", _TESTS_KEY, requires=OUT / "llm_tests.json"):
     llm_tests = jload(OUT / "llm_tests.json")
@@ -320,20 +321,77 @@ else:
     except Exception as exc:
         llm_tests["abstention"] = {"error": str(exc)}
 
+    # 4b. a word it has never seen is declined, not glossed
+    # The gloss rows teach a word and its meaning. Nothing used to teach the
+    # other half of the behaviour, so the model answered "mîcimâpoyakânis means
+    # it's their funeral" for a word that does not exist. The words come from
+    # the SFT cell, which generated them and wrote them here, so the graded set
+    # is the one the model was taught to refuse.
+    probe_path = PROC / "unknown_word_probes.json"
+    if probe_path.exists():
+        try:
+            nonwords = jload(probe_path)
+            prompts = [f"<|song|>\nWhat does {w} mean?" for w in nonwords]
+            replies = generate(prompts, 48, batch_size=4)
+            _UNKNOWN = re.compile(
+                r"\b(not a word|do not know|don't know|not sure|cannot say|cannot tell|"
+                r"will not guess|would not guess|unfamiliar|no meaning I know)\b",
+                re.I,
+            )
+            declined = sum(
+                bool(_UNKNOWN.search(reply)) and not re.search(r"\bmeans\b", reply, re.I)
+                for reply in replies
+            )
+            llm_tests["unknown_words"] = {
+                "n": len(nonwords),
+                "declined": declined,
+                "rate": round(declined / max(1, len(nonwords)), 4),
+                "examples": [{"q": w, "a": reply[:200]}
+                             for w, reply in list(zip(nonwords, replies))[:6]],
+            }
+        except Exception as exc:
+            llm_tests["unknown_words"] = {"error": str(exc)}
+
     # 5. English did not get worse
     # CPT replays one block in ten in English for exactly this reason. The test
     # is the same text through the same model with the adapters on and off.
+    #
+    # The text has to be English. This used to read the answers in
+    # sft_val.jsonl, which are Cree, so the number labelled "English" was a
+    # second Cree perplexity: the base model scored 12,149 there, which no
+    # English text produces. The held-out English side of the parallel test set
+    # is genuinely English and was never in the pretraining stream.
+    #
+    # It also has to be tokenised the same way on both sides. The Cree tokenizer
+    # adds thousands of pieces and re-tokenises even English, so the same
+    # sentence becomes different tokens with adapters on and off, and the two
+    # perplexities stop being the same quantity. Measured both ways on the same
+    # weights and sentences, the base model scored 65 through its own tokenizer
+    # and 5,209 through the extended one. Both sides are therefore encoded with
+    # the base tokenizer, which is also the only tokenisation the base weights
+    # were trained on; every English token it produces still exists in the
+    # extended vocabulary, so the tuned adapter is scored on the same inputs.
+    # Duplicate sentences are dropped because the pair list repeats short ones.
     try:
-        english = []
-        for row in read_jsonl(PROC / "sft_val.jsonl")[:60]:
-            answer = row["messages"][-1]["content"]
-            if len(answer.split()) >= 12:
-                english.append(answer)
-        english = english[:30] or ["The archive holds fourteen books printed before 1935."]
-        base_ppl = _peaked(english, False)
-        tuned_ppl = _peaked(english, True)
+        from transformers import AutoTokenizer as _BaseTokenizer
+
+        _base_tok_path = PROC / "base_tokenizer"
+        base_tok_en = (_BaseTokenizer.from_pretrained(_base_tok_path)
+                       if (_base_tok_path / "tokenizer_config.json").exists()
+                       else _BaseTokenizer.from_pretrained(CFG.base_model))
+        english, _seen = [], set()
+        for row in read_jsonl(PROC / "parallel_test.jsonl"):
+            text = row.get("english", "").strip()
+            if len(text.split()) >= 8 and text.lower() not in _seen:
+                _seen.add(text.lower())
+                english.append(text)
+        english = english[:60]
+        english = english or ["The archive holds fourteen books printed before 1935."]
+        base_ppl = _peaked(english, False, tokenizer=base_tok_en)
+        tuned_ppl = _peaked(english, True, tokenizer=base_tok_en)
         llm_tests["english_retention"] = {
             "n": len(english),
+            "tokenizer": "base (same units on both sides)",
             "base_perplexity": round(base_ppl, 3),
             "tuned_perplexity": round(tuned_ppl, 3),
             "change_percent": round(100 * (tuned_ppl - base_ppl) / base_ppl, 2) if base_ppl else None,
@@ -421,6 +479,8 @@ else:
     if "error" not in llm_tests.get("abstention", {}):
         checks.append(("declines the unknown", _value("abstention", "rate"), _WEB_OCHRE))
         checks.append(("answers the known", 1 - _value("abstention", "false_rate"), _WEB_GOLD))
+    if "error" not in llm_tests.get("unknown_words", {}):
+        checks.append(("declines invented words", _value("unknown_words", "rate"), _WEB_OCHRE))
     if "error" not in llm_tests.get("syllabics", {}):
         checks.append(("syllabics in script", _value("syllabics", "script_share"), _WEB_INDIGO))
     if checks:

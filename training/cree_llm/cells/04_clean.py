@@ -185,7 +185,7 @@ def without_held_out(rows: list[dict], keys: set[str]) -> list[dict]:
 # key cannot notice a rewrite that happens later in the same run. That is how a
 # purged corpus went to training with the tokenizer and CPT both "already
 # finished". Bump this whenever the cleaned data changes.
-CLEAN_VERSION = "clean-v5"
+CLEAN_VERSION = "clean-v6"
 
 _CLEAN_KEY = fingerprint(
     docs=(RAW / "docs.jsonl").stat().st_size,

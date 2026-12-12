@@ -117,10 +117,121 @@ def usable_watkins(cree: str, english: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# Which side of a pair is which language
+# ---------------------------------------------------------------------------
+# The aligned corpus contains rows whose Cree column holds English: 410 are
+# identical on both sides and about a thousand carry English or letters Plains
+# Cree does not use. Training on them taught the model to echo the English
+# input and to leave English inside a Cree answer, which is the code-switch the
+# benchmark measures. This filter runs before every use of a pair.
+_EN_FUNCTION = frozenset(
+    "a an and are as at be been being but by can could did do does for from had "
+    "has have he her here him his how i if in into is it its me more most my no "
+    "not of on or our out she should so some than that the their them then there "
+    "these they this those to too up us was we were what when where which who "
+    "whom why will with would you your".split()
+)
+_CREE_MARK = re.compile(r"[âêîôāēīō]")
+_SYLLABIC = re.compile(r"[\u1400-\u167f]")
+_NOT_CREE = re.compile(r"[bdfgjqvxz]")
+
+
+def _en_share(text: str) -> float:
+    words = re.findall(r"[^\W\d_]+", str(text).lower())
+    return sum(w in _EN_FUNCTION for w in words) / max(1, len(words))
+
+
+def _pair_ok(cree: str, english: str) -> bool:
+    """Is this pair a Cree side and an English side, not the same text twice?"""
+    cree = re.sub(r"\s+", " ", str(cree or "")).strip()
+    english = re.sub(r"\s+", " ", str(english or "")).strip()
+    if not cree or not english or cree.lower() == english.lower():
+        return False
+    # English in the Cree column, or Cree spelling English cannot have.
+    if _CREE_MARK.search(english) or _SYLLABIC.search(english):
+        return False
+    if _NOT_CREE.search(cree.lower()) and not _SYLLABIC.search(cree):
+        return False
+    # Any English function word anywhere in the Cree side means the row is mixed
+    # or mislabelled: Cree does not use "the", "and" or "that". This is what
+    # removed the last rows like "... ispihk 1867, the Indian Act kî ...".
+    if set(re.findall(r"[^\W\d_]+", cree.lower())) & _EN_FUNCTION:
+        return False
+    if re.search(r"\d", cree):
+        return False
+    # FineTranslations rows mix syllabics into Latin words ("mayaᑦ") and carry
+    # English acronyms (CCLO, PCBs). Both are corruption, not Cree spelling.
+    if re.search(r"[A-Za-z][\u1400-\u167f]|[\u1400-\u167f][A-Za-z]", cree):
+        return False
+    if re.search(r"\b[A-Z]{2,}\b", cree):
+        return False
+    if _en_share(cree) >= 0.34:
+        return False
+    # Other Cree orthographies are not this model's target. Woods/TH Cree and
+    # the acute-accented transcriptions use letters Plains Cree SRO never does;
+    # macrons are a different long-vowel convention from the circumflex the
+    # corpus and the tokenizer use. Training on them teaches the model to mix
+    # scripts, which then reads as invented spelling.
+    if re.search(r"[éáíóúāēīō]", cree.lower()):
+        return False
+    if re.search(r"[_|#@]", cree):
+        return False
+    # Three or more words and not one long vowel is a sentence from another
+    # orthography or a corrupted fragment, not a Plains Cree target.
+    if len(cree.split()) >= 3 and not _CREE_MARK.search(cree):
+        return False
+    # Alignment sanity. A Cree side three times as long as its English (or a
+    # third of it) is usually a pair that slipped in the prose corpus; training
+    # on it teaches the wrong meaning with full confidence.
+    cw, ew = len(cree.split()), len(english.split())
+    if cw and ew and not (0.3 <= cw / ew <= 3.0):
+        return False
+    return True
+
+
+clean_pairs = [r for r in train_pairs if _pair_ok(r["cree"], r["english"])]
+_dropped_pairs = len(train_pairs) - len(clean_pairs)
+print(f"parallel pairs: {len(clean_pairs):,} usable of {len(train_pairs):,} "
+      f"({_dropped_pairs:,} dropped: English in the Cree column, both sides the same, "
+      "non-SRO spelling, or a slipped alignment)")
+if len(clean_pairs) < 0.75 * len(train_pairs):
+    raise RuntimeError(
+        f"the language filter dropped {_dropped_pairs:,} of {len(train_pairs):,} pairs, "
+        "far more than a mislabelled minority can explain"
+    )
+
+# One English sentence with two different Cree answers is not a pair, it is a
+# question with two answers, and a model taught both answers one prompt samples
+# whichever it likes. The corpus contains grammar drills whose active and
+# inverse forms carry the same English gloss, so "the woman sees the child"
+# arrives as both "iskwêw ê wâpamât awâsisa" and "awâsis ê wâpamikot iskwêwa".
+# That is the inversion the audit found: the reply was grammatical and pointed
+# the wrong way. Ambiguous prompts are dropped rather than resolved, because
+# choosing one by frequency just hides the same coin flip.
+_by_english: dict[str, set[str]] = {}
+for _row in clean_pairs:
+    _by_english.setdefault(norm_key(_row["english"]), set()).add(norm_key(_row["cree"]))
+_ambiguous_english = {k for k, v in _by_english.items() if len(v) > 1}
+_before_ambiguity = len(clean_pairs)
+clean_pairs = [r for r in clean_pairs if norm_key(r["english"]) not in _ambiguous_english]
+print(f"translation pairs: dropped {_before_ambiguity - len(clean_pairs):,} rows whose English "
+      f"had more than one Cree answer ({len(_ambiguous_english):,} prompts affected)")
+
+# A "sentence pair" of forty or fifty words is a document chunk with a loose
+# alignment, not a translation unit: the model cannot learn which part of the
+# Cree answers which part of the English, and it learns to ramble. Translation
+# training keeps sentence-sized rows only.
+_before_length = len(clean_pairs)
+clean_pairs = [r for r in clean_pairs
+               if len(r["cree"].split()) <= 30 and len(r["english"].split()) <= 30]
+print(f"translation pairs: dropped {_before_length - len(clean_pairs):,} over-long rows "
+      "whose alignment cannot be trusted")
+
 watkins_used = 0
 
-# translation and script conversion from aligned pairs
-for i, row in enumerate(train_pairs):
+# translation and script conversion from clean pairs
+for i, row in enumerate(clean_pairs):
     cree, english = row["cree"], row["english"]
     if norm_key(cree) in test_guard or norm_key(english) in test_guard:
         skipped += 1
@@ -141,33 +252,169 @@ for i, row in enumerate(train_pairs):
         examples.append(chat(SYSTEM, f"<|translate|><|english|><|cans|>\n{rc(rng, CANS_INSTRUCTIONS)}\n{english}", to_syllabics(cree), "translate_en_cans"))
         examples.append(chat(SYSTEM, f"<|translate|><|cree|><|english|>\n<|cans|>\n{rc(rng, SRO_INSTRUCTIONS)}\n{to_syllabics(cree)}", english, "translate_cans_en"))
 
-# word explanation, from short aligned pairs
-# The lexicon the pipeline builds records frequencies, not meanings. The short
-# aligned pairs are the accurate source of a gloss: a single word mapped to a
-# short English phrase by the corpus itself. Long pairs are skipped, so this
-# cannot turn a sentence into a dictionary entry.
-_gloss_seen: set[str] = set()
-gloss_used = 0
-for row in train_pairs:
-    if gloss_used >= 2500:
-        break
-    cree, english = row["cree"].strip(), row["english"].strip()
-    if row.get("source") == "watkins1865":
+# word explanation: one complete gloss table, built before the refusal probes
+# so a word cannot be taught a meaning and taught to decline it in the same run.
+#
+# The lexicon the pipeline builds records frequencies, not meanings, so a gloss
+# has to come from an aligned pair. The earlier version capped that pool at
+# 2,500 rows in corpus order and skipped the historical dictionary outright; the
+# shipped instruction set ended up with about seventy explainable words while a
+# hundred and sixty refusal probes taught "unknown word -> decline". The model
+# answered a real lookup like maskwa with a refusal, which is exactly the failure
+# a dictionary task cannot have.
+#
+# Abbott's 1865 dictionary is included here even though its spellings are not the
+# modern SRO target. These rows teach recognition: the queried word is given, and
+# the answer is English, so nothing here teaches the model to write 1865 Cree.
+# The meanings are filtered to a single unambiguous gloss per word, so the model
+# is never taught two answers to one question.
+from collections import Counter
+
+_GLOSS_QUESTIONS = (
+    "What does {word} mean in English?",
+    "Give the English meaning of {word}.",
+)
+
+_gloss_counts: dict[str, Counter] = {}
+
+
+def _gloss_ready(cree: str, english: str) -> bool:
+    if not cree or not english:
+        return False
+    if not re.fullmatch(r"[A-Za-zâêîô'-]+(?: [A-Za-zâêîô'-]+){0,2}", cree):
+        return False
+    if not re.fullmatch(r"[A-Za-z][A-Za-z' -]*", english):
+        return False
+    if len(english.split()) > 4:
+        return False
+    # A stray single letter is dictionary noise ("j little while ago"), not a
+    # gloss, and a sentence in the Cree column means the pair is reversed.
+    if any(len(w) == 1 for w in english.split()):
+        return False
+    if set(re.findall(r"[^\W\d_]+", cree.lower())) & _EN_FUNCTION:
+        return False
+    return True
+
+
+def _add_gloss(cree: str, english: str) -> None:
+    cree = re.sub(r"\s+", " ", str(cree or "")).strip().strip(".,;:")
+    english = re.sub(r"\s+", " ", str(english or "")).strip().strip(".,;:")
+    # A dictionary sense number is not part of the word or its meaning.
+    cree = re.sub(r"\b\d+\b", " ", cree).strip()
+    english = re.sub(r"\b\d+\b", " ", english).strip()
+    english = re.sub(r"\s+", " ", english)
+    if not _gloss_ready(cree, english):
+        return
+    _gloss_counts.setdefault(cree.lower(), Counter())[english] += 1
+
+
+for _row in clean_pairs:
+    if _row.get("source") == "watkins1865":
         continue
-    if not (1 <= len(cree.split()) <= 3 and 1 <= len(english.split()) <= 5):
+    _add_gloss(_row.get("cree"), _row.get("english"))
+
+# The historical dictionary is in the run's own raw folder, not the modern pair
+# split: the corpus stage keeps its sentences out of the translation split
+# because its spelling is not the SRO target, but its meanings are still the
+# only broad English gloss source the project has. Reading it from the work
+# folder (not the repository) keeps the generated trainer runnable on a server
+# with nothing but its own data directory.
+_modern_keys = set(_gloss_counts)
+_watkins_glosses = 0
+for _watkins_path in (RAW / "watkins.jsonl", PROC / "watkins_dictionary_pairs.jsonl"):
+    if not _watkins_path.exists():
         continue
-    if norm_key(cree) in _gloss_seen or norm_key(cree) in test_guard:
-        continue
-    if not re.fullmatch(r"[a-zâêîô'-]+(?: [a-zâêîô'-]+){0,2}", cree, re.I):
-        continue
-    _gloss_seen.add(norm_key(cree))
-    gloss_used += 1
-    for question in (
-        f"What does {cree} mean?",
-        f"Explain the Cree word {cree}.",
-        f"Give the English meaning of {cree}.",
-    ):
-        examples.append(chat(SYSTEM, f"<|song|>\n{question}", f"{cree} means {english}.", "explain"))
+    for _row in read_jsonl(_watkins_path):
+        _forms = _row.get("cree_forms")
+        if isinstance(_forms, list):
+            for _form in _forms:
+                _add_gloss(_form, _row.get("english"))
+        else:
+            _add_gloss(_row.get("cree"), _row.get("english"))
+    _watkins_glosses = len(set(_gloss_counts) - _modern_keys)
+    log(f"gloss source: {_watkins_path} ({_watkins_glosses:,} dictionary words)")
+    break
+
+_gloss_table: dict[str, str] = {}
+for _word, _meanings in _gloss_counts.items():
+    _ordered = _meanings.most_common()
+    if len(_ordered) == 1:
+        _gloss_table[_word] = _ordered[0][0]
+    elif _ordered[0][1] >= 2 and _ordered[0][1] >= 3 * _ordered[1][1]:
+        _gloss_table[_word] = _ordered[0][0]
+
+for _word in sorted(_gloss_table):
+    _meaning = _gloss_table[_word]
+    for _question in _GLOSS_QUESTIONS:
+        examples.append(chat(
+            SYSTEM, f"<|song|>\n{_question.format(word=_word)}",
+            f"{_word} means {_meaning}.", "explain",
+        ))
+
+gloss_used = len(_gloss_table)
+
+# A word the model has never seen must be declined, not glossed. The rows above
+# teach a word and its meaning; nothing taught the other half of the behaviour,
+# and the shipped model answered "mîcimâpoyakânis means it's their funeral" for a
+# word that does not exist. The probes are made by changing one letter of an
+# attested word, and every candidate is checked against the lexicon and the
+# pretraining text, so a real word cannot enter the set and teach a false
+# refusal.
+_lexicon = jload(PROC / "lexicon.json")
+_known_words = {re.sub(r"[^\w]", "", str(w).lower()) for w in _lexicon}
+for _row in lm_train:
+    _known_words.update(re.findall(r"[^\W\d_]+", normalize_sro(_row["text"])))
+# A word with a gloss in the table is known by definition. Without this a probe
+# could be generated from the dictionary vocabulary and teach the refusal for a
+# word the same run teaches a meaning for.
+_known_words.update(_gloss_table)
+_known_words = {w for w in _known_words if w}
+
+_VOWELS_CREE = "aâeêiîoô"
+_CONSONANTS_CREE = "ckmnpstwy"
+
+
+def _nonwords(n: int) -> list[str]:
+    # sorted: a set's iteration order changes with hash randomization on every
+    # start, which changed the generated probes, the data digest and therefore
+    # the SFT key. A restart then looked like new data and discarded checkpoints.
+    pool = sorted(w for w in _known_words if 4 <= len(w) <= 11 and _CREE_MARK.search(w))
+    pick = random.Random(CFG.seed + 7)
+    seen: set[str] = set()
+    out: list[str] = []
+    for _ in range(8000):
+        if len(out) >= n:
+            break
+        base = pool[pick.randrange(len(pool))]
+        pos = pick.randrange(len(base))
+        alphabet = _CONSONANTS_CREE if base[pos] not in _VOWELS_CREE else _VOWELS_CREE
+        replacement = alphabet[pick.randrange(len(alphabet))]
+        if replacement == base[pos]:
+            continue
+        candidate = base[:pos] + replacement + base[pos + 1:]
+        if candidate in _known_words or candidate in seen:
+            continue
+        if not re.fullmatch(r"[a-zâêîô]+", candidate):
+            continue
+        seen.add(candidate)
+        out.append(candidate)
+    return out
+
+
+_nonwords = _nonwords(40)
+if len(_nonwords) < 30:
+    raise RuntimeError(f"only {len(_nonwords)} unknown-word probes could be generated")
+for _word in _nonwords:
+    for _question in (f"What does {_word} mean?", f"Explain the Cree word {_word}."):
+        examples.append(chat(
+            SYSTEM, f"<|song|>\n{_question}",
+            f"{_word} is not a word I know, so I will not guess at its meaning.",
+            "explain_unknown",
+        ))
+print(f"unknown-word explanations: {len(_nonwords)} generated words, {len(_nonwords) * 2} examples")
+# The language-model checks grade the same words, so the probe cannot drift from
+# the set the model was taught to decline.
+jdump(PROC / "unknown_word_probes.json", _nonwords)
 
 # orthography practice on running sentences
 for i, row in enumerate(lm_train):
@@ -265,7 +512,7 @@ def _add_language(text: str, label: str) -> None:
     )
 
 
-for _row in train_pairs:
+for _row in clean_pairs:
     if len(_language_examples) >= 2600:
         break
     _cree, _english = _row["cree"].strip(), _row["english"].strip()
@@ -276,24 +523,50 @@ for _row in train_pairs:
     if len(_cree.split()) >= 2 and len(_english.split()) >= 2 and _looks_cree(_cree):
         _add_language(f"{_cree} {_english}", "Mixed.")
 
+# A short Cree word followed by its English gloss is how the dictionary rows
+# arrive: "n 'danis my mother 's sister 's daughter". The sentence-sized rule
+# above needs two or more words on each side and skipped every one of them, so
+# the identifier learned that a Cree headword plus English is simply English.
+# These rows carry both languages by construction, which is what Mixed means.
+_mixed_short = 0
+for _row in clean_pairs:
+    if _mixed_short >= 300:
+        break
+    _cree, _english = _row["cree"].strip(), _row["english"].strip()
+    if not (1 <= len(_cree.split()) <= 3 and 1 <= len(_english.split()) <= 5):
+        continue
+    if not _looks_cree(_cree) or norm_key(_cree) in test_guard:
+        continue
+    _add_language(f"{_cree} {_english}", "Mixed.")
+    _mixed_short += 1
+print(f"short dictionary rows labelled mixed: {_mixed_short}")
+
 for _row in lm_train:
     if len(_language_examples) >= 5200:
         break
     _add_language(_row["text"], "Plains Cree.")
-
-for _row in notes:
     if len(_language_examples) >= 5600:
         break
     _add_language(first_sentences(_row["text"], n=2), "English.")
 
 examples.extend(_language_examples)
 
-# The policy examples are the behaviour itself. A Cree message gets an English
-# answer by default. "Answer in Cree" gets Cree. The app can still enforce the
-# same rule at inference, but the model has seen the pattern rather than being
-# told about it for the first time in a system prompt.
+# The policy examples are the behaviour itself, and they have to match the app's
+# router. A Cree sentence with no question around it is a translation request,
+# which the <|translate|> rows above already teach, so the <|song|> shape here is
+# only for a greeting and for an explicit request about the reply language.
+# The shipped model was trained that every Cree message gets an English answer,
+# while the router answered in Cree: the model then translated a Cree question
+# instead of answering it, which no score in CreeBench would catch.
+for _greeting, _reply in [
+    ("tânisi", "tânisi. What would you like to look at?"),
+    ("tansi", "tânisi. What would you like to look at?"),
+    ("tânisi, kîkway kî-itôtaman?", "tânisi. I'm well. What can I look up for you?"),
+]:
+    examples.append(chat(SYSTEM, f"<|song|>\n{_greeting}", _reply, "language_policy"))
+
 _policy_pairs = 0
-for _row in train_pairs:
+for _row in clean_pairs:
     if _policy_pairs >= 500:
         break
     _cree, _english = _row["cree"].strip(), _row["english"].strip()
@@ -301,10 +574,10 @@ for _row in train_pairs:
         continue
     if not (2 <= len(_cree.split()) <= 30 and 2 <= len(_english.split()) <= 30):
         continue
-    examples.append(chat(SYSTEM, f"<|song|>\n{_cree}", _english, "language_policy"))
     examples.append(chat(SYSTEM, f"<|song|>\nAnswer in Cree: {_english}", _cree, "language_policy"))
+    examples.append(chat(SYSTEM, f"<|song|>\nAnswer in English: {_cree}", _english, "language_policy"))
     _policy_pairs += 1
-print(f"language examples: {len(_language_examples)} identification, {_policy_pairs * 2} answer-language")
+print(f"language examples: {len(_language_examples)} identification, {_policy_pairs * 2 + 3} answer-language")
 
 
 def note_qa(name: str, markdown: str, skip_sections: set[str] | None = None,
@@ -821,6 +1094,22 @@ else:
     print(f"feedback SFT: {len(feedback_sft)} corrections from {feedback_sft_path}")
 
 # de-duplicate and split
+# One prompt must have one answer. The corpus carries several translations of
+# some sentences, so the instruction set had two or three targets under the same
+# prompt; the model then learns to split the difference instead of committing to
+# one. Keep the majority answer for each prompt prefix and drop the rest.
+_prompt_groups: dict[str, list[dict]] = {}
+for ex in examples:
+    _prefix = sha1(json.dumps(ex["messages"][:-1], ensure_ascii=False, sort_keys=True))
+    _prompt_groups.setdefault(_prefix, []).append(ex)
+_resolved: list[dict] = []
+for _group in _prompt_groups.values():
+    _answers = [ex["messages"][-1]["content"] for ex in _group]
+    _order = list(dict.fromkeys(_answers))
+    _best = max(_order, key=_answers.count)
+    _resolved.extend(ex for ex in _group if ex["messages"][-1]["content"] == _best)
+examples = _resolved
+
 uniq: dict[str, dict] = {}
 for ex in examples:
     # The whole conversation, not just its first turn: a multi-turn example can
@@ -857,11 +1146,11 @@ if feedback_sft:
 _before_weighting = len(train)
 _rare = {
     task: [ex for ex in train if ex["task"] == task]
-    for task in ("project", "persona", "explain", "song_notes", "casual", "feedback_correction",
-                 "language_id", "language_policy")
+    for task in ("project", "persona", "explain", "explain_unknown", "song_notes", "casual",
+                 "feedback_correction", "language_id", "language_policy")
 }
-for task, factor in {"project": 4, "persona": 3, "explain": 2, "song_notes": 2,
-                     "casual": 2, "feedback_correction": 6,
+for task, factor in {"project": 4, "persona": 3, "explain": 1, "explain_unknown": 2,
+                     "song_notes": 2, "casual": 2, "feedback_correction": 6,
                      "language_id": 3, "language_policy": 4}.items():
     train.extend(_rare[task] * (factor - 1))
 rng.shuffle(train)
@@ -948,8 +1237,10 @@ from collections import Counter
 
 counts = Counter(ex["task"] for ex in train)
 print(f"{len(train):,} training instructions, {len(val)} validation, {skipped} pairs skipped as test leakage")
-print(f"Watkins 1865: {watkins_used:,} clean historical glosses admitted (capped at 1,500)")
-print(f"word explanations: {gloss_used:,} glosses from short aligned pairs")
+print(f"Watkins 1865: {watkins_used:,} historical translation rows (capped at 1,500); "
+      f"{_watkins_glosses:,} entries reached the gloss table")
+print(f"word explanations: {gloss_used:,} words with one unambiguous gloss, "
+      f"{gloss_used * len(_GLOSS_QUESTIONS):,} examples")
 print(f"held-out section: {held_out_section!r} ({len(eval_notes)} evaluation questions)")
 print(f"conversation benchmark: {len(project_eval)} unseen phrasings, {len(persona_probes)} persona probes")
 print("\nby task:")

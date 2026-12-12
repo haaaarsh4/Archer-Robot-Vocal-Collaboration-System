@@ -29,8 +29,22 @@ for row in read_jsonl(PROC / "lm_train.jsonl"):
 _vowel = re.compile(r"[aeiouâêîô]")
 
 
+def _words(text: str) -> list[str]:
+    """Words as they have to be compared: in SRO, and without case.
+
+    Cree is written without case, but a model starts sentences with a capital,
+    and the lexicon and the corpus are lower case. Comparing "Kîkway" as it
+    came out counted a correct word as an invention, in both measures below.
+    A syllabics answer was worse off still: it was split into glyph runs and
+    matched against an SRO lexicon, so a perfect answer scored zero. Both are
+    converted here, before the counts, so the numbers describe the language
+    rather than the casing and script the model happened to use.
+    """
+    return [w.lower() for w in re.findall(r"[^\W\d_]+", to_sro(text)) if w]
+
+
 def is_cree_word(word: str) -> bool:
-    word = word.strip(".,!?;:\"'()[]")
+    word = word.strip(".,!?;:\"'()[]").lower()
     if not word:
         return True
     if looks_like_syllabics(word):
@@ -41,7 +55,7 @@ def is_cree_word(word: str) -> bool:
 
 
 def validity(text: str) -> float:
-    words = [w for w in re.findall(r"[^\W\d_]+", text) if w]
+    words = _words(text)
     if not words:
         return 0.0
     return sum(is_cree_word(w) for w in words) / len(words)
@@ -49,10 +63,25 @@ def validity(text: str) -> float:
 
 def lexicon_validity(text: str) -> float:
     """Share of words that are attested, with no phonotactic guesswork."""
-    words = [w for w in re.findall(r"[^\W\d_]+", text) if w]
+    words = _words(text)
     if not words:
         return 0.0
     return sum(w in LEXICON_FORMS for w in words) / len(words)
+
+
+def attested_validity(text: str) -> float:
+    """Share of words attested in the lexicon or the 63k-sentence corpus.
+
+    The lexicon holds headwords, so a correct inflected form is counted as an
+    invention there: the held-out gold translations themselves score 0.63
+    against it, which makes an absolute lexicon bar above that impossible to
+    pass even by copying the answers. This keeps the same "not invented" test
+    but accepts a word the corpus actually uses.
+    """
+    words = _words(text)
+    if not words:
+        return 0.0
+    return sum(w in VOCAB for w in words) / len(words)
 
 
 _EN_LEAK = {"the", "and", "of", "to", "is", "was", "a", "in", "that", "it", "for", "with", "this", "you", "we"}
@@ -93,13 +122,22 @@ def score_translation(hyps: list[str], refs: list[str], cree_side: bool) -> dict
     if cree_side:
         out["validity"] = round(float(np.mean([validity(h) for h in hyps])), 4)
         out["lexicon_validity"] = round(float(np.mean([lexicon_validity(h) for h in hyps])), 4)
+        out["attested_validity"] = round(float(np.mean([attested_validity(h) for h in hyps])), 4)
         out["code_switch"] = round(float(np.mean([code_switch(h) for h in hyps])), 4)
     return out
 
 
 @torch.no_grad()
 def generate(prompts: list[str], max_new_tokens: int = 64, batch_size: int = 6,
-             use_adapters: bool = True) -> list[str]:
+             use_adapters: bool = True, constrain: bool = False) -> list[str]:
+    """Answers to `prompts`, optionally unable to contain an invented word.
+
+    `constrain` runs the attested-vocabulary mask from cell 05b, which is what
+    the shipped model is served with. It is used for Cree output; an English
+    answer has no Cree word to attest.
+    """
+    from transformers import LogitsProcessorList
+
     model.eval()
     tok.padding_side = "left"
     outs: list[str] = []
@@ -116,11 +154,17 @@ def generate(prompts: list[str], max_new_tokens: int = 64, batch_size: int = 6,
             ]
             enc = tok(texts, return_tensors="pt", padding=True, truncation=True,
                       max_length=CFG.seq_len - max_new_tokens).to(model.device)
+            processors = None
+            if constrain:
+                processors = LogitsProcessorList([AttestedLogitsProcessor(
+                    tok, enc["input_ids"].shape[1], {tok.eos_token_id})])
             out = model.generate(**enc, max_new_tokens=max_new_tokens, do_sample=False,
-                                 pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
+                                 pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id,
+                                 logits_processor=processors)
             width = enc["input_ids"].shape[1]
             for j in range(len(chunk)):
-                outs.append(tok.decode(out[j][width:], skip_special_tokens=True).strip())
+                text = decode_ids(tok, out[j][width:]).strip()
+                outs.append(finish_answer(text) if constrain else text)
     tok.padding_side = "right"
     return outs
 
@@ -143,7 +187,7 @@ def _adapter_stamp() -> str:
 # baselines changed what a CreeBench row means, and without this an existing
 # work folder would keep the old scores and never compute the new ones.
 _EVAL_KEY = fingerprint(base=CFG.base_model, n=CFG.eval_n, adapter=_adapter_stamp(),
-                        speaker=CFG.external_baseline, bench="v4")
+                        speaker=CFG.external_baseline, bench="v7-attested")
 
 if stage_done("eval", _EVAL_KEY, requires=OUT / "creebench_report.json"):
     results = jload(OUT / "creebench_report.json")
@@ -160,17 +204,27 @@ else:
     model, tok = ensure_model()
     N = min(CFG.eval_n, len(test_pairs))
     eval_pairs = sorted(test_pairs, key=lambda r: sha1(r["cree"]))[:N]
+    # What the reference translations themselves score. Without this ceiling a
+    # gate can demand a number the gold answer cannot reach, which is how a run
+    # trains for three days and still cannot pass.
+    _gold_lex = round(float(np.mean([lexicon_validity(r["cree"]) for r in eval_pairs])), 4)
+    _gold_att = round(float(np.mean([attested_validity(r["cree"]) for r in eval_pairs])), 4)
     en_prompts = [f"<|translate|><|english|><|sro|>\nTranslate into Plains Cree (SRO):\n{r['english']}" for r in eval_pairs]
     cr_prompts = [f"<|translate|><|cree|><|english|>\nTranslate into English:\n{r['cree']}" for r in eval_pairs]
 
     log(f"CreeBench: adapter {best_adapter() or 'none (base only)'}")
     log(f"CreeBench: {len(eval_pairs)} held-out pairs, both directions, base and tuned")
     t0 = time.time()
-    tuned_en = generate(en_prompts, 64, use_adapters=True)
+    # Both models generate Cree through the same mask, so the comparison is
+    # between two models under one rule rather than between two rules.
+    tuned_en = generate(en_prompts, 64, use_adapters=True, constrain=True)
     tuned_cr = generate(cr_prompts, 48, use_adapters=True)
-    base_en = generate(en_prompts, 64, use_adapters=False)
+    base_en = generate(en_prompts, 64, use_adapters=False, constrain=True)
     base_cr = generate(cr_prompts, 48, use_adapters=False)
     log(f"translation generations done in {(time.time() - t0) / 60:.1f} min")
+    _leaks = [w for h in tuned_en for w in unattested_words(h)]
+    log(f"constrained Cree output: {len(_leaks)} words outside the attested vocabulary "
+        f"in {len(tuned_en)} answers")
 
     # Optional head-to-head: any model already installed in Ollama, including the
     # 70B Cree model this project is measured against. Same prompts, same metrics.
@@ -180,6 +234,11 @@ else:
             "base_model": CFG.base_model,
             "profile": ACTIVE_PROFILE,
             "n_pairs": len(eval_pairs),
+            "gold_lexicon_validity": _gold_lex,
+            "gold_attested_validity": _gold_att,
+            "attested_vocabulary": len(ATTESTED),
+            "constrained_cree": True,
+            "unattested_words_in_output": len(_leaks),
             "tokenizer": jload(PROC / "tokenizer_audit.json"),
             "timestamp": time.strftime("%Y-%m-%d %H:%M"),
         },

@@ -17,6 +17,81 @@ from transformers import (
     TrainingArguments,
 )
 
+# The loss, computed a slice of tokens at a time.
+#
+# transformers' ForCausalLMLoss upcasts the whole logits tensor to float32
+# before the cross-entropy, which for this vocabulary is the single largest
+# allocation of a training step: 2048 windows of 155,629 tokens at 4 bytes is
+# 1.2 GB, held next to the bf16 logits it was copied from. That copy is what the
+# first CPT step on the shared card could not allocate. Chunking computes the
+# same sum in the same dtype, one slice at a time, so only a fraction of it is
+# live at once. The arithmetic is unchanged: every token's loss is still a
+# float32 cross-entropy, summed and divided once.
+
+def chunked_causal_loss(logits, labels, vocab_size: int, num_items_in_batch=None,
+                        ignore_index: int = -100, shift_labels=None,
+                        chunk: int = 256, **kwargs):
+    if shift_labels is None:
+        labels = torch.nn.functional.pad(labels, (0, 1), value=ignore_index)
+        shift_labels = labels[..., 1:].contiguous()
+    logits = logits.view(-1, vocab_size)
+    shift_labels = shift_labels.view(-1).to(logits.device)
+
+    total = logits.new_zeros((), dtype=torch.float32)
+    for start in range(0, logits.shape[0], chunk):
+        part = logits[start: start + chunk].float()
+        total = total + torch.nn.functional.cross_entropy(
+            part, shift_labels[start: start + chunk],
+            ignore_index=ignore_index, reduction="sum",
+        )
+    if num_items_in_batch is None:
+        # `reduction="mean"` averages over the scored tokens only, so the
+        # ignored positions are left out of the denominator as well.
+        scored = int((shift_labels != ignore_index).sum())
+        return total / max(scored, 1)
+    if torch.is_tensor(num_items_in_batch):
+        num_items_in_batch = num_items_in_batch.to(total.device)
+    return total / num_items_in_batch
+
+
+def drop_training_logits(model):
+    """Stop a training step from paying for the logits twice.
+
+    accelerate wraps the model in mixed precision and converts every
+    half-precision output to float32 before the training loop sees it, so a
+    window of logits -- 2,048 positions of a 155,629 vocabulary, 0.6 GB in bf16
+    -- becomes a 1.2 GB float32 copy whose only reader is the loss that was
+    already computed inside the model from the original tensor. That copy is
+    what the first CPT step could not allocate.
+
+    What the loss is computed from does not change: it is still the full logits,
+    still summed in float32 by the loss above, before this returns. Only the
+    tensor handed back to the trainer is cleared, and only while training with
+    labels, so evaluation and generation -- which do read logits -- are
+    untouched.
+    """
+    import dataclasses
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    inner = base.forward
+
+    def forward_without_logits(*args, **kwargs):
+        out = inner(*args, **kwargs)
+        if (
+            getattr(base, "training", False)
+            and kwargs.get("labels") is not None
+            and dataclasses.is_dataclass(out)
+            and hasattr(out, "logits")
+        ):
+            # ModelOutput keeps its own key set, so assigning to it leaves the
+            # tensor in place; rebuilding without the field is what actually
+            # drops it.
+            out = dataclasses.replace(out, logits=None)
+        return out
+
+    base.forward = forward_without_logits
+
+
 TARGET_HINTS = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "W_pack", "c_attn")
 _TOKEN_INFO = jload(PROC / "new_tokens.json")
 NEW_TOKENS = _TOKEN_INFO["tokens"]
@@ -402,6 +477,10 @@ def load_model(adapter: Path | None = None, trainable: bool = True):
             model.to("cuda:0")
         log(f"base weights on {next(model.parameters()).device}")
     model.config.pad_token_id = tok.pad_token_id
+    # The vocabulary is what makes the loss the biggest single allocation of a
+    # step, so it is computed in slices. Set on the base model because that is
+    # the module whose forward calls it; peft passes the call through.
+    model.loss_function = chunked_causal_loss
     graft_rows(model, tok)
 
     if trainable and USE_4BIT:
@@ -410,6 +489,18 @@ def load_model(adapter: Path | None = None, trainable: bool = True):
             use_gradient_checkpointing=True,
             gradient_checkpointing_kwargs={"use_reentrant": False},
         )
+        # The helper above upcasts every 16-bit weight to fp32, which is right
+        # for the layers it keeps stable while they train. The vocabulary table
+        # is frozen (see freeze_grafted) and is only ever read, so its upcast
+        # buys no stability and costs 1.6 GB -- 155,629 rows of 5,120 values at
+        # four bytes instead of two. The widening was exact, so putting it back
+        # to the load dtype loses nothing: the table holds the same numbers in
+        # narrower storage, and the first RMSNorm promotes the lookup to fp32
+        # before any arithmetic touches it. Skipped when the head shares the
+        # table, because then this would narrow the head as well.
+        emb = model.get_input_embeddings()
+        if emb is not None and not model.config.tie_word_embeddings and emb.weight.dtype == torch.float32:
+            emb.weight.data = emb.weight.data.to(DTYPE)
     elif trainable and DEVICE == "cuda":
         # bf16 on a card large enough to skip quantisation still cannot hold the
         # activations of a 2048-token sequence without checkpointing, and an
@@ -442,6 +533,8 @@ def load_model(adapter: Path | None = None, trainable: bool = True):
         freeze_grafted(model)
         model.print_trainable_parameters()
 
+    if trainable:
+        drop_training_logits(model)
     model.config.use_cache = False
     return model, tok
 
@@ -614,7 +707,7 @@ class ChatDataset(torch.utils.data.Dataset):
 
 
 def train_args(out_dir: Path, epochs: float, lr: float, micro: int, accum: int,
-               warmup_steps: int = 0, save_steps: int = 0) -> TrainingArguments:
+               warmup_steps: int = 0, save_steps: int = 0, optim: str | None = None) -> TrainingArguments:
     return TrainingArguments(
         output_dir=str(out_dir),
         num_train_epochs=epochs,
@@ -640,7 +733,7 @@ def train_args(out_dir: Path, epochs: float, lr: float, micro: int, accum: int,
         remove_unused_columns=False,
         fp16=(DEVICE == "cuda" and not BF16),
         bf16=BF16,
-        optim="paged_adamw_8bit" if (USE_4BIT and DEVICE == "cuda") else "adamw_torch",
+        optim=optim or ("paged_adamw_8bit" if (USE_4BIT and DEVICE == "cuda") else "adamw_torch"),
         dataloader_num_workers=0 if DEVICE == "cpu" else 2,
         dataloader_pin_memory=True,
         seed=CFG.seed,
@@ -700,6 +793,36 @@ def prune_checkpoints(folder: Path | str, keep: int = 2) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
+def checkpoint_optimizer(folder: Path) -> str | None:
+    """The optimizer that wrote this checkpoint, from its saved state.
+
+    The state is what decides, not the precision plan. A checkpoint written by
+    torch's AdamW holds `exp_avg` and `exp_avg_sq`; bitsandbytes' paged 8-bit
+    optimizer expects its own `state1`/`state2` quantised moments and raises
+    `KeyError: 'state1'` at the first step if handed the other format. Loading
+    one means running it, so resuming keeps the optimizer the run has been
+    using instead of quietly restarting the moment estimates under a new one --
+    with a cosine schedule near its peak, that is a change to the run, not a
+    detail of it.
+    """
+    path = Path(folder) / "optimizer.pt"
+    if not path.exists():
+        return None
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=False).get("state") or {}
+    except Exception as exc:
+        log(f"optimizer: {path.name} cannot be read ({exc}); choosing by precision plan")
+        return None
+    first = next(iter(state.values()), None)
+    if not isinstance(first, dict):
+        return None
+    if "state1" in first:
+        return "paged_adamw_8bit"
+    if "exp_avg" in first:
+        return "adamw_torch"
+    return None
+
+
 def run_training(model, dataset, collator, out_dir: Path, epochs: float, lr: float,
                  micro: int, accum: int, tag: str,
                  save_minutes: float | None = None, key: str = "") -> list[dict]:
@@ -732,10 +855,21 @@ def run_training(model, dataset, collator, out_dir: Path, epochs: float, lr: flo
 
     steps = math.ceil(len(dataset) / (micro * accum) * epochs)
     warmup = max(1, int(steps * CFG.warmup_ratio))
-    save_steps = max(10, steps // 8)
-    args = train_args(out_dir, epochs, lr, micro, accum, warmup_steps=warmup, save_steps=save_steps)
+    # 32 checkpoints per stage, not 8. A 77-hour SFT stage on a shared node can
+    # be interrupted by a reboot or a reclaim, and eight saves means up to nine
+    # hours of work lost. Thirty-two bounds that to roughly two and a half
+    # hours, and the stage resumes from the newest intact checkpoint by itself.
+    save_steps = max(10, steps // 32)
 
+    # The checkpoint decides the optimizer, so the checkpoint is picked before
+    # the schedule is built rather than after it.
     resume = pick_resume_checkpoint(out_dir) if same_run or not key else None
+    optim_name = checkpoint_optimizer(resume) if resume is not None else None
+    if optim_name:
+        log(f"{tag}: {resume.name} holds {optim_name} state, so the run continues with it")
+    args = train_args(out_dir, epochs, lr, micro, accum, warmup_steps=warmup,
+                      save_steps=save_steps, optim=optim_name)
+
     trainer = Trainer(
         model=model, args=args, train_dataset=dataset, data_collator=collator,
         callbacks=[MetricsWriter(tag)],
