@@ -1,0 +1,110 @@
+{"concept": "dog", "accepted": ["atim"], "aliases": ["dog", "dogs"], "category": "animal"}
+{"concept": "cat", "accepted": ["minôs"], "aliases": ["cat", "cats"], "category": "animal"}
+{"concept": "bird", "accepted": ["piyêsîs"], "aliases": ["bird", "birds"], "category": "animal"}
+{"concept": "fish", "accepted": ["kinosêw"], "aliases": ["fish"], "category": "animal"}
+{"concept": "bear", "accepted": ["maskwa"], "aliases": ["bear", "bears"], "category": "animal"}
+{"concept": "wolf", "accepted": ["mahihkan"], "aliases": ["wolf", "wolves"], "category": "animal"}
+{"concept": "horse", "accepted": ["mistatim"], "aliases": ["horse", "horses"], "category": "animal"}
+{"concept": "rabbit", "accepted": ["wâpos"], "aliases": ["rabbit", "rabbits"], "category": "animal"}
+{"concept": "moose", "accepted": ["môswa"], "aliases": ["moose"], "category": "animal"}
+{"concept": "eagle", "accepted": ["mikisiw"], "aliases": ["eagle", "eagles"], "category": "animal"}
+{"concept": "duck", "accepted": ["sîsîp"], "aliases": ["duck", "ducks"], "category": "animal"}
+{"concept": "goose", "accepted": ["niska"], "aliases": ["goose", "geese"], "category": "animal"}
+{"concept": "snake", "accepted": ["kinepik"], "aliases": ["snake", "snakes", "serpent"], "category": "animal"}
+{"concept": "muskrat", "accepted": ["wacask"], "aliases": ["muskrat", "muskrats"], "category": "animal"}
+{"concept": "beaver", "accepted": ["amisk"], "aliases": ["beaver", "beavers"], "category": "animal"}
+{"concept": "sun", "accepted": ["pîsim", "kîsikâw"], "aliases": ["sun"], "category": "nature"}
+{"concept": "star", "accepted": ["acâhkos"], "aliases": ["star", "stars"], "category": "nature"}
+{"concept": "water", "accepted": ["nipiy"], "aliases": ["water"], "category": "nature"}
+{"concept": "fire", "accepted": ["iskotêw"], "aliases": ["fire"], "category": "nature"}
+{"concept": "earth", "accepted": ["askiy"], "aliases": ["earth", "land", "ground"], "category": "nature"}
+{"concept": "tree", "accepted": ["mistik"], "aliases": ["tree", "trees"], "category": "nature"}
+{"concept": "grass", "accepted": ["maskosiw"], "aliases": ["grass"], "category": "nature"}
+{"concept": "stone", "accepted": ["asiniy"], "aliases": ["stone", "stones", "rock"], "category": "nature"}
+{"concept": "river", "accepted": ["sîpiy"], "aliases": ["river", "rivers"], "category": "nature"}
+{"concept": "lake", "accepted": ["sâkahikan"], "aliases": ["lake", "lakes"], "category": "nature"}
+{"concept": "snow", "accepted": ["kôna"], "aliases": ["snow"], "category": "nature"}
+{"concept": "rain", "accepted": ["kimiwan"], "aliases": ["rain", "rains"], "category": "nature"}
+{"concept": "ice", "accepted": ["miskwamiy"], "aliases": ["ice"], "category": "nature"}
+{"concept": "island", "accepted": ["minis"], "aliases": ["island", "islands"], "category": "nature"}
+{"concept": "day", "accepted": ["kîsikâw"], "aliases": ["day", "days"], "category": "time"}
+{"concept": "night", "accepted": ["tipiskâw"], "aliases": ["night"], "category": "time"}
+{"concept": "morning", "accepted": ["kîkisêpâw"], "aliases": ["morning"], "category": "time"}
+{"concept": "today", "accepted": ["anohc"], "aliases": ["today"], "category": "time"}
+{"concept": "tomorrow", "accepted": ["wâpahki"], "aliases": ["tomorrow"], "category": "time"}
+{"concept": "yesterday", "accepted": ["otâkosîhk"], "aliases": ["yesterday"], "category": "time"}
+{"concept": "winter", "accepted": ["pipon"], "aliases": ["winter"], "category": "time"}
+{"concept": "summer", "accepted": ["nîpin"], "aliases": ["summer"], "category": "time"}
+{"concept": "spring", "accepted": ["sîkwan"], "aliases": ["spring", "springtime"], "category": "time"}
+{"concept": "man", "accepted": ["nâpêw"], "aliases": ["man", "men"], "category": "person"}
+{"concept": "woman", "accepted": ["iskwêw"], "aliases": ["woman", "women"], "category": "person"}
+{"concept": "child", "accepted": ["awâsis"], "aliases": ["child", "children"], "category": "person"}
+{"concept": "boy", "accepted": ["nâpêsis"], "aliases": ["boy", "boys"], "category": "person"}
+{"concept": "girl", "accepted": ["iskwêsis"], "aliases": ["girl", "girls"], "category": "person"}
+{"concept": "mother", "accepted": ["nikâwiy", "kâwiy"], "aliases": ["mother", "mom"], "category": "person"}
+{"concept": "father", "accepted": ["nohtâwiy", "nôhtâwiy"], "aliases": ["father", "dad"], "category": "person"}
+{"concept": "grandmother", "accepted": ["kohkom"], "aliases": ["grandmother", "grandma"], "category": "person"}
+{"concept": "grandfather", "accepted": ["mosôm"], "aliases": ["grandfather", "grandpa"], "category": "person"}
+{"concept": "brother", "accepted": ["nîmis"], "aliases": ["brother", "brothers"], "category": "person"}
+{"concept": "friend", "accepted": ["nitôtêm"], "aliases": ["friend", "friends"], "category": "person"}
+{"concept": "person", "accepted": ["iyiniw"], "aliases": ["person", "people", "man"], "category": "person"}
+{"concept": "chief", "accepted": ["okimâw"], "aliases": ["chief", "chiefs"], "category": "person"}
+{"concept": "head", "accepted": ["mistikwân"], "aliases": ["head", "heads"], "category": "body"}
+{"concept": "tooth", "accepted": ["mîpit"], "aliases": ["tooth", "teeth"], "category": "body"}
+{"concept": "blood", "accepted": ["mihko", "mihkow"], "aliases": ["blood"], "category": "body"}
+{"concept": "bone", "accepted": ["miskan"], "aliases": ["bone", "bones"], "category": "body"}
+{"concept": "bread", "accepted": ["pahkwêsikan"], "aliases": ["bread"], "category": "food"}
+{"concept": "meat", "accepted": ["wiyâs"], "aliases": ["meat"], "category": "food"}
+{"concept": "berry", "accepted": ["mînis"], "aliases": ["berry", "berries"], "category": "food"}
+{"concept": "egg", "accepted": ["wâwi"], "aliases": ["egg", "eggs"], "category": "food"}
+{"concept": "red", "accepted": ["mihkwâw"], "aliases": ["red"], "category": "colour"}
+{"concept": "white", "accepted": ["wâpiskâw"], "aliases": ["white"], "category": "colour"}
+{"concept": "black", "accepted": ["kaskitêwâw"], "aliases": ["black"], "category": "colour"}
+{"concept": "yellow", "accepted": ["osâwâw"], "aliases": ["yellow"], "category": "colour"}
+{"concept": "blue", "accepted": ["sîpihkwâw"], "aliases": ["blue"], "category": "colour"}
+{"concept": "one", "accepted": ["pêyak"], "aliases": ["one"], "category": "number"}
+{"concept": "two", "accepted": ["nîso"], "aliases": ["two"], "category": "number"}
+{"concept": "three", "accepted": ["nisto"], "aliases": ["three"], "category": "number"}
+{"concept": "four", "accepted": ["nêwo"], "aliases": ["four"], "category": "number"}
+{"concept": "five", "accepted": ["niyânan"], "aliases": ["five"], "category": "number"}
+{"concept": "six", "accepted": ["nikotwâsik"], "aliases": ["six"], "category": "number"}
+{"concept": "seven", "accepted": ["têpakohp"], "aliases": ["seven"], "category": "number"}
+{"concept": "eight", "accepted": ["ayinânêw"], "aliases": ["eight"], "category": "number"}
+{"concept": "nine", "accepted": ["kêkâ-mitâtaht"], "aliases": ["nine"], "category": "number"}
+{"concept": "ten", "accepted": ["mitâtaht"], "aliases": ["ten"], "category": "number"}
+{"concept": "eat", "accepted": ["mîciw", "mîcisow"], "aliases": ["eat", "eats", "to eat"], "category": "verb"}
+{"concept": "drink", "accepted": ["minihkwêw"], "aliases": ["drink", "drinks", "to drink"], "category": "verb"}
+{"concept": "sleep", "accepted": ["nipâw"], "aliases": ["sleep", "sleeps", "to sleep"], "category": "verb"}
+{"concept": "run", "accepted": ["pimipahtâw"], "aliases": ["run", "runs", "to run"], "category": "verb"}
+{"concept": "walk", "accepted": ["pimohtêw"], "aliases": ["walk", "walks", "to walk"], "category": "verb"}
+{"concept": "see", "accepted": ["wâpamêw"], "aliases": ["see", "sees", "to see"], "category": "verb"}
+{"concept": "hear", "accepted": ["pehtawêw", "pehtam"], "aliases": ["hear", "hears", "to hear"], "category": "verb"}
+{"concept": "speak", "accepted": ["pîkiskwêw"], "aliases": ["speak", "speaks", "talk"], "category": "verb"}
+{"concept": "sing", "accepted": ["nikamow"], "aliases": ["sing", "sings", "to sing"], "category": "verb"}
+{"concept": "dance", "accepted": ["nîmihitow"], "aliases": ["dance", "dances", "to dance"], "category": "verb"}
+{"concept": "sit", "accepted": ["apiw"], "aliases": ["sit", "sits", "to sit"], "category": "verb"}
+{"concept": "stand", "accepted": ["nipaw"], "aliases": ["stand", "stands", "to stand"], "category": "verb"}
+{"concept": "know", "accepted": ["kiskêyihtam"], "aliases": ["know", "knows", "to know"], "category": "verb"}
+{"concept": "love", "accepted": ["sâkihêw"], "aliases": ["love", "loves", "to love"], "category": "verb"}
+{"concept": "help", "accepted": ["wîcihêw"], "aliases": ["help", "helps", "to help"], "category": "verb"}
+{"concept": "work", "accepted": ["atoskêw"], "aliases": ["work", "works", "to work"], "category": "verb"}
+{"concept": "play", "accepted": ["mêtawêw"], "aliases": ["play", "plays", "to play"], "category": "verb"}
+{"concept": "cry", "accepted": ["mawimôw"], "aliases": ["cry", "cries", "to cry"], "category": "verb"}
+{"concept": "die", "accepted": ["nipiw"], "aliases": ["die", "dies", "to die"], "category": "verb"}
+{"concept": "live", "accepted": ["pimâtisiw"], "aliases": ["live", "lives", "to live"], "category": "verb"}
+{"concept": "think", "accepted": ["itêyihtam"], "aliases": ["think", "thinks", "to think"], "category": "verb"}
+{"concept": "write", "accepted": ["masinahikêw"], "aliases": ["write", "writes", "to write"], "category": "verb"}
+{"concept": "good", "accepted": ["miywâsin"], "aliases": ["good"], "category": "adjective"}
+{"concept": "cold", "accepted": ["kisinâw", "kissinâw"], "aliases": ["cold"], "category": "adjective"}
+{"concept": "house", "accepted": ["wâskahikan"], "aliases": ["house", "houses", "home"], "category": "object"}
+{"concept": "shoe", "accepted": ["maskisin"], "aliases": ["shoe", "shoes"], "category": "object"}
+{"concept": "knife", "accepted": ["môhkomân"], "aliases": ["knife", "knives"], "category": "object"}
+{"concept": "book", "accepted": ["masinahikan"], "aliases": ["book", "books"], "category": "object"}
+{"concept": "gun", "accepted": ["pâskisikan"], "aliases": ["gun", "guns", "rifle"], "category": "object"}
+{"concept": "hat", "accepted": ["astotin"], "aliases": ["hat", "hats"], "category": "object"}
+{"concept": "money", "accepted": ["sôniyâs"], "aliases": ["money"], "category": "object"}
+{"concept": "road", "accepted": ["meskanaw"], "aliases": ["road", "roads", "trail"], "category": "place"}
+{"concept": "song", "accepted": ["nikamowin"], "aliases": ["song", "songs"], "category": "culture"}
+{"concept": "word", "accepted": ["itwêwin"], "aliases": ["word", "words"], "category": "culture"}
+{"concept": "name", "accepted": ["isihcikêwin"], "aliases": ["name", "names"], "category": "culture"}
+{"concept": "spirit", "accepted": ["manitow"], "aliases": ["spirit", "spirits"], "category": "culture"}
