@@ -63,7 +63,6 @@
             <path d="M566 152 H622" stroke="#6f8cff" stroke-dasharray="4 3" marker-end="url(#ss-arrow)"/>
             <path d="M832 152 H868" stroke="#6f8cff" stroke-dasharray="4 3" marker-end="url(#ss-arrow)"/>
 
-            <!-- token strip -->
             <text x="50" y="256" fill="#8195b8" font-size="9.5" letter-spacing="1.5">THE SEQUENCE THE MODEL ACTUALLY SEES</text>
             <rect x="50" y="272" width="250" height="34" rx="4" fill="#1f2c4f" stroke="#4265a0"/>
             <text x="175" y="294" fill="#bcd0f5" font-size="9.5" text-anchor="middle">semantic 250</text>
@@ -147,7 +146,7 @@
     <p class="paper-num"><b>06</b> Using it</p>
     <h2 class="paper-h2">Train once, render a vocal whenever</h2>
     <p class="paper-lede">Training is the deliverable. The code is the full recipe, and a run you own produces four artefacts: the codec, the semantic k-means, stage 1+2 and stage 3. Once those exist, the app exposes the renderer in the Live Demo's SingSong panel and the same page reports which stages are loaded.</p>
-    <p class="paper-p">The CLI covers the whole path: <code>prepare-codec</code>, <code>train-codec</code>, <code>train-kmeans</code>, <code>prepare</code>, <code>train-stage12</code>, <code>train-fine</code>, and <code>render</code>. <code>status</code> reports the state of every artefact and exits non-zero until a run is complete, which is the first command to run on a new machine. The training runbook, including VRAM expectations and resume behaviour, is in <code>docs/singsong-training.md</code>.</p>
+    <p class="paper-p">The CLI covers the whole path: <code>prepare-codec</code>, <code>train-codec</code>, <code>train-kmeans</code>, <code>prepare</code>, <code>train-stage12</code>, <code>train-fine</code>, and <code>render</code>. <code>status</code> reports the state of every artefact and exits non-zero until a run is complete, which is the first command to run on a new machine. The trainer and CLI live in <code>sing_song/</code>.</p>
 
     <div class="paper-demo">
       <div class="paper-demo-head">
@@ -156,6 +155,7 @@
       </div>
       <div class="paper-readout" id="ss-status">Checking the renderer on this machine…</div>
       <p class="paper-quiet" style="margin-top:10px">The panel lives in the Live Demo page, next to MySong. It accepts a vocal file and returns a mix, a band-only stem, or both. The status line above reports whether the trained artefacts and the Python environment are present on this machine.</p>
+      <p class="paper-quiet" style="margin-top:10px">The built-in band engine can play the six bands for this project's music: hand drum, round dance, grass dance, jingle dress, M&eacute;tis fiddle and cedar flute. Choose one in the panel's Band menu. The trained cascade chooses its own instruments when its weights are installed.</p>
     </div>
   </section>
 

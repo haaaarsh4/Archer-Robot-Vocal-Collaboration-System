@@ -85,13 +85,14 @@
     <p class="paper-lede">A Cree or Métis song should not have to sound like a pop demo before it can sound like itself. The band presets lead with the forms this project is for, and the Western styles sit after them as additional choices, not as the default frame.</p>
 
     <div class="paper-grid three" style="margin-top:26px">
-      <div class="paper-tile"><div class="paper-label">Hand drum</div><h3 class="paper-h3">Voice and frame drum</h3><p class="paper-p">A steady hand-drum pattern with bass and guitar support, no pad. The drum is the centre; the harmony stays out of its way.</p></div>
-      <div class="paper-tile"><div class="paper-label">Round dance</div><h3 class="paper-h3">Fuller, moving</h3><p class="paper-p">Hand drum, rattles, boom-chuck guitar and bass. The fullest of the six, and the default for the SingSong panel's built-in band.</p></div>
-      <div class="paper-tile"><div class="paper-label">Grass dance</div><h3 class="paper-h3">Fast, percussive</h3><p class="paper-p">A denser percussion pattern and a higher intensity. The arrangement leans forward rather than settling under the voice.</p></div>
-      <div class="paper-tile"><div class="paper-label">Jingle dress</div><h3 class="paper-h3">Bright, shimmering</h3><p class="paper-p">A lighter percussion pattern with the jingle texture implied by the rhythm and the high end. The voice stays on top.</p></div>
-      <div class="paper-tile"><div class="paper-label">Métis fiddle</div><h3 class="paper-h3">Fiddle-led</h3><p class="paper-p">No drum kit; fiddle, guitar and bass. The melody instrument answers the vocal rather than doubling it.</p></div>
-      <div class="paper-tile"><div class="paper-label">Cedar flute</div><h3 class="paper-h3">Sparse, breathy</h3><p class="paper-p">Flute, light percussion, bass and pad. The quietest band, built for a voice that needs space around it.</p></div>
+      <div class="paper-tile"><div class="paper-label">Hand drum</div><h3 class="paper-h3">Voice and frame drum</h3><p class="paper-p">The drum alone: a continuous eighth-note pulse with two accents a bar. A hand-drum song has no guitar and no bass; the voice carries the melody.</p><audio controls preload="none" style="width:100%;margin-top:12px" src="/static/assets/audio/mysong-examples/hand-drum-band.mp3"></audio></div>
+      <div class="paper-tile"><div class="paper-label">Round dance</div><h3 class="paper-h3">Fuller, moving</h3><p class="paper-p">Hand drum, rattles, boom-chuck guitar and bass. The fullest of the six, and the default for the SingSong panel's built-in band.</p><audio controls preload="none" style="width:100%;margin-top:12px" src="/static/assets/audio/mysong-examples/round-dance-band.mp3"></audio></div>
+      <div class="paper-tile"><div class="paper-label">Grass dance</div><h3 class="paper-h3">Fast, percussive</h3><p class="paper-p">A denser percussion pattern and a higher intensity. The arrangement leans forward rather than settling under the voice.</p><audio controls preload="none" style="width:100%;margin-top:12px" src="/static/assets/audio/mysong-examples/grass-dance-band.mp3"></audio></div>
+      <div class="paper-tile"><div class="paper-label">Jingle dress</div><h3 class="paper-h3">Bright, shimmering</h3><p class="paper-p">Cone jingles ringing with every step over a hand drum, with a soft boom-chuck guitar. The voice stays on top.</p><audio controls preload="none" style="width:100%;margin-top:12px" src="/static/assets/audio/mysong-examples/jingle-dress-band.mp3"></audio></div>
+      <div class="paper-tile"><div class="paper-label">Métis fiddle</div><h3 class="paper-h3">Fiddle-led</h3><p class="paper-p">No drum kit; fiddle, guitar and bass. The melody instrument answers the vocal rather than doubling it.</p><audio controls preload="none" style="width:100%;margin-top:12px" src="/static/assets/audio/mysong-examples/metis-fiddle-band.mp3"></audio></div>
+      <div class="paper-tile"><div class="paper-label">Cedar flute</div><h3 class="paper-h3">Sparse, breathy</h3><p class="paper-p">Flute, light percussion, bass and pad. The quietest band, built for a voice that needs space around it.</p><audio controls preload="none" style="width:100%;margin-top:12px" src="/static/assets/audio/mysong-examples/cedar-flute-band.mp3"></audio></div>
     </div>
+    <p class="paper-caption" style="margin-top:10px">Each card plays that band alone under the same 14-second take. The panel can play any of them under your own voice.</p>
     <p class="paper-caption">After these six come pop, ballad, folk, jazz, waltz, ambient and rock. Every preset sets its own instrumentation, intensity, swing, humanisation and level. The style is a choice in the panel, not a guess made from the melody.</p>
 
     <div class="paper-demo">
@@ -101,11 +102,11 @@
       <div class="audio-matrix">
         <table>
           <tr><th>Source</th><td><audio controls preload="none" src="/static/assets/audio/mysong-examples/take.mp3"></audio><p class="audio-name"><b>The take</b>the vocal as it went in, no band</p></td></tr>
-          <tr class="is-highlight"><th>Band</th><td><audio controls preload="none" src="/static/assets/audio/mysong-examples/hand-drum-band.mp3"></audio><p class="audio-name"><b>Hand drum, band only</b>B major · 120.2 BPM · 3 segments</p></td></tr>
-          <tr class="is-highlight"><th>Mix</th><td><audio controls preload="none" src="/static/assets/audio/mysong-examples/hand-drum-mix.mp3"></audio><p class="audio-name"><b>Take + band</b>the band placed 16.2 dB under the voice</p></td></tr>
+          <tr class="is-highlight"><th>Band</th><td><audio controls preload="none" src="/static/assets/audio/mysong-examples/hand-drum-band.mp3"></audio><p class="audio-name"><b>Hand drum, band only</b>B major · 118.8 BPM · 3 segments</p></td></tr>
+          <tr class="is-highlight"><th>Mix</th><td><audio controls preload="none" src="/static/assets/audio/mysong-examples/hand-drum-mix.mp3"></audio><p class="audio-name"><b>Take + band</b>the band placed under the voice</p></td></tr>
         </table>
       </div>
-      <p class="paper-caption" style="margin-top:16px">Rendered by the same endpoint the upload panel uses. The readouts are the server's own headers, not a second analysis pass: key B, tempo 120.2, three chord spans, zero warnings.</p>
+      <p class="paper-caption" style="margin-top:16px">Rendered by the same endpoint the upload panel uses. The readouts are the server's own headers, not a second analysis pass: key B, tempo 118.8, three chord spans.</p>
     </div>
   </section>
 
@@ -159,7 +160,7 @@
     <p class="paper-num"><b>06</b> The mix</p>
     <h2 class="paper-h2">The band is placed under the voice, not beside it</h2>
     <p class="paper-lede">A generated band that sits at the same level as the singer is not an accompaniment. The renderer writes the band at one reference level and then places it under this particular take, so the balance does not depend on how loud the recording happened to be.</p>
-    <p class="paper-p">Across twelve renders the voice sat between 8.6 and 18.9 dB above the band, with a median of 13.0 dB. The spread is intentional: a sparse hand-drum arrangement can sit closer than a dense round-dance band without masking the voice. The loudest peak was 0.76 full scale, so the limiter is not working overtime to rescue a hot mix.</p>
+    <p class="paper-p">Across twelve renders the voice sat between 8.6 and 18.9 dB above the band, with a median of 13.0 dB. The spread tracks how much low end and how many strokes each band carries, not a random level. The loudest peak was 0.76 full scale, so the limiter is not working overtime to rescue a hot mix.</p>
 
     <figure class="paper-figure">
       <img src="/static/assets/evidence/band-balance.svg?v=1" alt="Voice-over-band level per arrangement style across twelve renders" loading="lazy">

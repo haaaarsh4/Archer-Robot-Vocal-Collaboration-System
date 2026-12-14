@@ -4,7 +4,7 @@
   <header class="paper-head">
     <p class="paper-kicker">Measurements</p>
     <h1 class="paper-title">Every claim has a <em>sample</em> behind it</h1>
-    <p class="paper-deck">This site makes a lot of numerical claims: cents, BPM, word error rate, root accuracy, latency. Each one comes from a reproducible test in <code>tools/site_evidence.py</code>, run against the real code, with the sample size printed beside the result. This page is the ledger.</p>
+    <p class="paper-deck">This site makes a lot of numerical claims: cents, BPM, word error rate, root accuracy, latency. Each one comes from a measurement run against the real code, with the sample size printed beside the result. This page is the ledger.</p>
     <div class="paper-meta"><span>15 suites</span><span>seeded and repeatable</span><span>real endpoints</span><span>SVG generated from the run</span></div>
   </header>
 
@@ -108,17 +108,6 @@
       <div class="paper-tile"><div class="paper-label">Neural choir</div><h3 class="paper-h3">Convert stems, not the mix</h3><p class="paper-p">A mixed ensemble gives the voice model several pitches at once. Per-stem conversion keeps every call monophonic and lets harmony stems rotate across voices.</p></div>
       <div class="paper-tile"><div class="paper-label">MySong data leak</div><h3 class="paper-h3">A 0.73 result was withdrawn</h3><p class="paper-p">Title-based deduplication left 40 of 44 test melodies in the training archive. A transposition-invariant signature check removed them, and the leaked score is not reported as a result. The clean number is 0.604.</p></div>
     </div>
-  </section>
-
-  <section class="paper-card paper-card--tight">
-    <p class="paper-num"><b>09</b> Reproduce it</p>
-    <h2 class="paper-h2" style="font-size:26px">One command, every suite</h2>
-    <div class="paper-readout" style="font-size:12.5px;line-height:1.9">python tools/site_evidence.py            # every fast suite
-python tools/site_evidence.py --only pitch
-python tools/site_evidence.py --list
-python -m pytest tests -q               # the unit and integration tests</div>
-    <p class="paper-p" style="margin-top:16px">The heavy suites (<code>rvc</code>, <code>asr</code>, <code>bands</code>) talk to the running app, so start <code>server.py</code> first; they skip with a clear message if it is not reachable. The JSON record is written to <code>reports/site_evidence.json</code>, and the charts are written beside the site's own assets.</p>
-    <p class="paper-caption">These are objective measurements: they show that the note is in tune, the band sits under the voice, and the timing lands on the grid. The demo pages are where you hear the result and judge the phrase for yourself.</p>
   </section>
 
   <footer class="paper-foot">

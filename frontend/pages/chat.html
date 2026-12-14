@@ -19,7 +19,7 @@
   <section class="paper-card">
     <p class="paper-num"><b>02</b> Indexing</p>
     <h2 class="paper-h2">Turning notes into something searchable</h2>
-    <p class="paper-lede">Every <code>.md</code> and <code>.txt</code> file in <code>song_notes/</code> is read, split into chunks of roughly 900 characters along paragraph boundaries, and embedded into a 384-dimensional vector by all-MiniLM-L6-v2 on the CPU.</p>
+    <p class="paper-lede">Every <code>.md</code> and <code>.txt</code> file in <code>data/song_notes/</code> is read, split into chunks of roughly 900 characters along paragraph boundaries, and embedded into a 384-dimensional vector by all-MiniLM-L6-v2 on the CPU.</p>
     <p class="paper-p">That embedding model is a search index, not a chat model. It ranks passages and never writes an answer; the one language model reads whatever the index returns. So the install has one generator, <code>archer:14b</code>, plus this small fixed encoder that ships with the retrieval dependency.</p>
     <p class="paper-p">The chunk size is a compromise between two failures. Too large and a passage about the wrong song dilutes the one relevant paragraph; too small and a thought gets cut before it reaches its point. Paragraph-aware splitting keeps whole thoughts together. A paragraph that is longer than one chunk is windowed instead, and the 150-character overlap covers the seam.</p>
     <p class="paper-p">Rebuilding every embedding on every start would be wasteful, so the index is incremental. Each file's content is hashed, and the hash is stored in a manifest alongside the vector offsets. On the next start, an unchanged file reuses its cached vectors; only a changed file is re-chunked and re-embedded. Changing one note does not re-read the corpus.</p>
@@ -320,7 +320,7 @@
     <p class="paper-quiet" style="margin-top:12px">Word counts are the text examined before cleaning, except the totals above, which are what survived. All thirteen are written to <code>ledger.json</code> by the loader. Watkins 1865 travels inside the project entry, and anything placed in <code>uploads/</code> is read and recorded as unspecified until someone labels it.</p>
 
     <p class="paper-p" style="margin-top:18px">The corpus is built on the EdTeKLA Indigenous Languages Corpora at the University of Alberta, the Plains Cree Figurative Language corpus by KonradBRG, Cree Wikipedia, the FineWeb-2, FinePDFs, FineTranslations, GlotCC and GlotStoryBook releases, Tatoeba, the Internet Archive's public-domain Cree books, and the GiellaLT lang-crk lexicon and public texts from ALTLab at the University of Alberta, with the Maskwacîs Education Schools Commission and First Nations University. The orthography tables follow GiellaLT's Latn to Cans and Cans to Latn transducers.</p>
-    <p class="paper-p">The song notes are Archer Pechawis's own. They are read from <code>song_notes/</code> to build grounded question and answer examples and are not redistributed as a text corpus.</p>
+    <p class="paper-p">The song notes are Archer Pechawis's own. They are read from <code>data/song_notes/</code> to build grounded question and answer examples and are not redistributed as a text corpus.</p>
     <div class="paper-note" style="margin-top:18px"><b>The licence follows the data.</b> Because part of the corpus is NonCommercial ShareAlike, the adapter and the model card carry CC BY-NC-SA 4.0, while the base weights keep Qwen's own licence. The report card records the same terms beside every source, so a redistribution can be checked against the material it came from rather than guessed at.</div>
   </section>
 
@@ -412,7 +412,7 @@ trains      the same adapter, against a frozen copy of the instruction-tuned ada
 frozen      the base weights, the embedding table and the reference
 schedule    1 pass, beta 0.1
 hands on    checkpoints/dpo, the adapter the export merges</div>
-      <p class="paper-quiet">These are the defaults in <code>train_cree_llm.py</code>. A run records the values it actually used in its report, and an interrupted stage resumes from its newest intact checkpoint.</p>
+      <p class="paper-quiet">These are the defaults in <code>training/cree_llm/cells/01_setup.py</code>. A run records the values it actually used in its report, and an interrupted stage resumes from its newest intact checkpoint.</p>
     </div>
   </section>
 
@@ -571,14 +571,14 @@ hands on    checkpoints/dpo, the adapter the export merges</div>
 
   <section class="paper-card">
     <p class="paper-num"><b>15</b> Running it</p>
-    <h2 class="paper-h2">One file, one command, resumable</h2>
-    <p class="paper-lede">The whole pipeline is a single Python file. It downloads the corpus, cleans it, builds the tokenizer, trains in three stages, benchmarks the result and exports a GGUF. Nothing in it needs Colab, Drive or a notebook.</p>
+    <h2 class="paper-h2">One notebook, resumable</h2>
+    <p class="paper-lede">The whole pipeline is one Colab notebook built from the files in <code>training/cree_llm/</code>. It downloads the corpus, cleans it, builds the tokenizer, trains in three stages, benchmarks the result and exports a GGUF.</p>
     <p class="paper-p">This run used the <code>t4</code> profile on one RTX 4090 with 24 GB. The corpus took about 15 minutes on its first build, continued pretraining 1 hour 32 minutes, instruction tuning 14 hours 10 minutes, preference tuning 24 minutes and the export 4 minutes. The same recipe on a smaller card runs more slowly; a 14B or 32B run needs a larger card and enough RAM to hold two copies of the model during the merge.</p>
-    <p class="paper-p">If the process stops, the same command continues it. Every finished stage is recorded against a fingerprint of its inputs and is skipped, and an interrupted training stage resumes from its newest intact checkpoint with the optimizer and the learning rate schedule. Changing the base model, the context length, the LoRA rank or the corpus invalidates exactly the stages that depended on it, so a new run cannot inherit numbers from an old one.</p>
+    <p class="paper-p">If the process stops, running the notebook again continues it. Every finished stage is recorded against a fingerprint of its inputs and is skipped, and an interrupted training stage resumes from its newest intact checkpoint with the optimizer and the learning rate schedule. Changing the base model, the context length, the LoRA rank or the corpus invalidates exactly the stages that depended on it, so a new run cannot inherit numbers from an old one.</p>
     <p class="paper-p">The export merges the adapter into a full precision copy, converts it with llama.cpp, quantises it to Q4_K_M and writes a Modelfile beside it. That file is what makes the model a single Ollama tag on the machine that runs the app.</p>
 
-    <div class="paper-readout" style="font-size:12.5px;line-height:1.9">python train_cree_llm.py --check
-python train_cree_llm.py --profile big24 --work "$HOME/cree-work" --hf-home "$HOME/cree-hf"
+    <div class="paper-readout" style="font-size:12.5px;line-height:1.9">python training/cree_llm/build_notebook.py
+# open training/notebooks/Cree_LLM_Training.ipynb in Colab and run all cells
 
 # after the run
 unzip -o archer-14b.zip -d assets/archer_llm

@@ -1,12 +1,3 @@
-/* ============================================================
-   Archer Bot, the floating panel.
-
-   The same publication as the reading pages: ivory paper, ink type,
-   Inter Tight for headings, Space Mono only for figures and file
-   names, and terracotta kept for the active tab and the send action.
-   No gradients, no avatar circle, no centred hero, no pills, no italics.
-   ============================================================ */
-
 #archer-chat-fab {
   position: fixed;
   bottom: 22px;
@@ -86,8 +77,6 @@
 #archer-chat-panel.resizing { transition: none; }
 #archer-chat-panel .ac-resize-handle { display: none; }
 
-/* ---------------------------------------------------------- header */
-
 #archer-chat-panel .ac-header {
   display: flex;
   align-items: flex-start;
@@ -137,8 +126,6 @@
 #archer-chat-panel .ac-header button:hover { color: var(--ink); background: transparent; }
 #archer-chat-panel .ac-header button svg { width: 16px; height: 16px; }
 
-/* ---------------------------------------------------------- tabs */
-
 #archer-chat-panel .ac-tabs {
   display: flex;
   gap: 24px;
@@ -169,8 +156,6 @@
   border-color: var(--ochre);
   background: transparent;
 }
-
-/* ---------------------------------------------------------- body */
 
 #archer-chat-panel .ac-body {
   flex: 1;
@@ -272,8 +257,6 @@
   30% { transform: translateY(-3px); opacity: 1; }
 }
 
-/* ---------------------------------------------------------- empty state */
-
 #archer-chat-panel .ac-empty {
   margin: auto 0;
   padding: 4px 0;
@@ -350,8 +333,6 @@
   transform: translateX(2px);
 }
 #archer-chat-panel .ac-body.has-chat .ac-empty { display: none; }
-
-/* ---------------------------------------------------------- composer */
 
 #archer-chat-panel .ac-inputbar {
   flex-shrink: 0;
@@ -494,8 +475,6 @@
   50% { opacity: 0.55; }
 }
 
-/* ---------------------------------------------------------- sing tab */
-
 #archer-chat-panel .ac-sing-panel {
   display: flex;
   flex-direction: column;
@@ -583,8 +562,6 @@
   width: 100%;
   margin-top: 12px;
 }
-
-/* ---------------------------------------------------------- focus */
 
 #archer-chat-panel button:focus-visible,
 #archer-chat-panel textarea:focus-visible {

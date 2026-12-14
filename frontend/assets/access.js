@@ -1,50 +1,13 @@
-/* ============================================================
-   Archer Pechawis, Vocal Collaboration System
-   Private access: the door, and how long it stays open.
-
-   This site is served as static files, which decides the shape of
-   the whole thing: there is no server to ask, so the check runs in
-   the browser and the password is never in the page. What is in the
-   page is its SHA-256, and what the field is compared against is
-   that digest. Reading the file tells you nothing you can type at
-   the door, which is the most a static host can promise. (A server
-   that could refuse the bytes would be the real lock; on a static
-   site the lock is on the page, not on the files.)
-
-   The session is a stamp in localStorage, not a cookie: an expiry
-   time, and the time the streak began.
-
-     exp   slides forward on use, so a visitor reading for an hour
-           is never thrown out mid-sentence.
-     born  does not slide, and caps the whole streak at twelve
-           hours, so a machine left open overnight is locked in the
-           morning even if something kept touching it.
-
-   The line is thirty quiet minutes: no pointer, key, wheel or
-   scroll for that long and the door comes back. Anything at all
-   pushes it out again. The check itself is a fifteen-second tick,
-   and the stamp is only rewritten once every ten seconds, so a
-   page being read costs one small write a minute at most.
-
-   The script is loaded in <head> and blocks, deliberately: it
-   decides whether the sheet is gated before the body is parsed, so
-   a cold load never paints a readable page for a frame and then
-   covers it.
-   ============================================================ */
 (function () {
   'use strict';
 
   var KEY = 'archer.access.v1';
 
-  /* SHA-256 of the password. Lowercase hex, one line, no spaces. */
   var DIGEST = '6f86a8314f563e6a319072c40277bef0f95d10ed01a722e2597c7e5b9ecc208a';
 
-  /* Only reached on an origin where SubtleCrypto is missing (a plain-http
-     host other than localhost). The deployed site is https, so this is the
-     safety net, not the lock. */
   var LEGACY = 'QWJ1bmRhbnRfSW50ZWxsaWdlbmNlczIwMjY=';
 
-  var IDLE_MS = 30 * 60 * 1000;    /* thirty quiet minutes */
+  var IDLE_MS = 30 * 60 * 1000;
   var CEILING_MS = 12 * 60 * 60 * 1000;
   var TOUCH_MS = 10 * 1000;
   var TICK_MS = 15 * 1000;
@@ -61,8 +24,6 @@
   var watching = false;
 
   function clock() { return Date.now(); }
-
-  /* ---------- the stamp ---------- */
 
   function readSession() {
     try {
@@ -97,11 +58,9 @@
     saveSession(session);
   }
 
-  /* ---------- before the body exists ---------- */
-
   session = readSession();
   if (isLive(session)) {
-    /* arriving on a page is use: the clock starts again on the way in */
+
     session.exp = Math.min(clock() + IDLE_MS, session.born + CEILING_MS);
     saveSession(session);
   } else {
@@ -109,19 +68,11 @@
     doc.classList.add('archer-gated');
   }
 
-  /* ---------- the door ---------- */
-
   var MESSAGES = {
     expired: 'This visit closed after a while without use. Enter the password to carry on.',
     'signed-out': 'You were signed out. Enter the password to carry on.'
   };
 
-  /* Everything that is not the door goes inert while the door is up: the sheet,
-     the bar, the chat button and the chat panel. Without this the page behind a
-     blur is still tabbable, and a keyboard would walk into a site nobody has
-     been let into. The previous aria-hidden value is remembered per element so
-     that closing the door restores what the app itself had set, rather than
-     claiming the chat panel is visible when it is shut. */
   function seal() {
     var kids = document.body.children;
     for (var i = 0; i < kids.length; i++) {
@@ -151,15 +102,9 @@
     doc.classList.add('archer-gated');
     seal();
 
-    /* the entrance runs from its starting point only if the browser has laid
-       the card out at that starting point first */
     void gate.offsetWidth;
     gate.classList.add('is-open');
-    /* One frame later, and not before: the sheet of paper that covers the
-       window from the first paint (see access.css) starts to fade, the veil
-       arrives under the card, and the page behind is allowed to blur. Doing it
-       in the same frame as the card would cross-fade two paper layers and show
-       the page through both; a frame of separation lets the card lead. */
+
     window.requestAnimationFrame(function () {
       doc.classList.add('gate-ready');
     });
@@ -204,8 +149,6 @@
     return !gate || gate.hidden;
   }
 
-  /* ---------- use ---------- */
-
   var ACTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'scroll'];
 
   function watch() {
@@ -231,8 +174,6 @@
     });
   }
 
-  /* ---------- the check ---------- */
-
   function hex(buffer) {
     var bytes = new Uint8Array(buffer);
     var out = '';
@@ -253,7 +194,7 @@
           .digest('SHA-256', new TextEncoder().encode(pw))
           .then(function (buf) { return hex(buf) === DIGEST; })
           .catch(function () { return legacyMatch(pw); });
-      } catch (e) { /* fall through */ }
+      } catch (e) {   }
     }
     return Promise.resolve(legacyMatch(pw));
   }
@@ -266,8 +207,7 @@
       card.classList.add('is-wrong');
       window.setTimeout(function () { card.classList.remove('is-wrong'); }, 640);
     }
-    /* the caret goes back to the field; the characters are left where they are
-       so a near miss can be corrected rather than typed again from nothing */
+
     if (input) input.focus();
   }
 
@@ -302,13 +242,10 @@
     input.focus();
   }
 
-  /* ---------- wiring ---------- */
-
   function bind() {
     gate = document.getElementById('archer-gate');
     if (!gate) {
-      /* no markup on this page: never leave the sheet gated behind a door that
-         does not exist */
+
       doc.classList.remove('archer-gated');
       stopWatch();
       return;
@@ -321,11 +258,7 @@
     submit = document.getElementById('gate-submit');
 
     if (form) form.addEventListener('submit', onSubmit);
-    /* Enter is the obvious way through a one-field form, and asking the browser
-       to do it implicitly is not dependable (it depends on how many fields a
-       form has, and on whether anything upstream has claimed the key). The
-       keyboard is answered here instead, from the gate, so Enter inside the
-       field and Enter on the button are the same submit. */
+
     gate.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter' || !form) return;
       if (e.target && e.target.tagName === 'BUTTON') return;
@@ -351,8 +284,6 @@
     bind();
   }
 
-  /* A second tab is the same visit. Locking or entering in one is not a
-     private event on this machine, so it happens in both. */
   window.addEventListener('storage', function (e) {
     if (e.key !== KEY || !gate) return;
     var s = readSession();
@@ -365,7 +296,6 @@
     }
   });
 
-  /* Back from the back/forward cache is a page nobody re-ran: check it. */
   window.addEventListener('pageshow', function (e) {
     if (e.persisted && gate && inSite() && !isLive(session)) signOut('expired');
   });

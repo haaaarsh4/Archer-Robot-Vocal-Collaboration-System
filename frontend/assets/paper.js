@@ -1,8 +1,3 @@
-// The reading pages' small instruments.
-// Loaded after site.js. Every function is global because the markup calls it
-// from inline handlers, the same convention the rest of the site uses.
-
-// ---------------------------------------------------------------- selector
 (function () {
   const state = { protocol: true, sensitive: false, voiced: true, ended: false,
                   fusion: false, fast: false, long: false };
@@ -47,7 +42,6 @@
   window.hsEvaluate = hsEvaluate;
 })();
 
-// ---------------------------------------------------------------- formants
 (function () {
   const FORMANT = {
     a: { f1: 730, f2: 1090, f3: 2440, label: 'aah', note: 'A bright, open vowel. The first formant sits high, the second close enough to it to keep the sound round.' },
@@ -178,7 +172,6 @@
   });
 })();
 
-// ---------------------------------------------------------------- orthography
 window.ogConvert = async function () {
   const input = document.getElementById('og-input');
   if (!input) return;
@@ -205,7 +198,6 @@ window.ogConvert = async function () {
   }
 };
 
-// ---------------------------------------------------------------- retrieval
 window.ragQuery = async function () {
   const input = document.getElementById('rag-input');
   const out = document.getElementById('rag-out');
@@ -252,7 +244,6 @@ window.ragHealth = async function () {
   }
 };
 
-// ---------------------------------------------------------------- the one model
 window.archerPrompt = async function () {
   const input = document.getElementById('archer-prompt-input');
   const out = document.getElementById('archer-prompt-out');
@@ -342,7 +333,6 @@ window.openArcherChat = function () {
   }
 };
 
-// ---------------------------------------------------------------- SingSong
 window.ssLen = function (sec, btn) {
   document.querySelectorAll('[data-sec]').forEach(b => b.classList.remove('is-on'));
   if (btn) btn.classList.add('is-on');
@@ -354,7 +344,6 @@ window.ssLen = function (sec, btn) {
   set('ss-samples', 16000 * sec);
 };
 
-// ---------------------------------------------------------------- status
 async function pageStatus(url, elId, describe) {
   const el = document.getElementById(elId);
   if (!el) return;
