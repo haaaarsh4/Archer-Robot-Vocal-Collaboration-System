@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "note": "One record per trained voice. A field that reads 'UNKNOWN - must be confirmed' is unanswered: tools/check_voice_release.py blocks the voice until it is filled in and redistribution_allowed is true. A Creative Commons licence on the source recording is not consent from the singer.",
+  "required_fields": [
+    "source_recording",
+    "singer_or_rights_holder",
+    "recording_licence",
+    "consent_status",
+    "consent_date",
+    "verified_by"
+  ],
+  "voices": [
+    {
+      "id": "female2",
+      "config_slot": "Model 1 (model_paths[0])",
+      "voice_file": "assets/female2/female2.pth",
+      "voice_file_sha256": "cfe48469db68f11923a0e2f5b0dfe4d1cbc80a6ac60c9faaa950621561741c12",
+      "index_file": "assets/female2/female2_added_IVF1701_Flat_nprobe_1_female2_v2.index",
+      "index_file_sha256": "eefcbba0fb07b2c69389b40ab99d668c1a40d4c7f21a042dbfe3fc607ea34cf5",
+      "source_recording": "UNKNOWN - must be confirmed",
+      "singer_or_rights_holder": "UNKNOWN - must be confirmed",
+      "recording_licence": "UNKNOWN - must be confirmed",
+      "consent_status": "UNKNOWN - must be confirmed",
+      "consent_date": "UNKNOWN - must be confirmed",
+      "verified_by": "UNKNOWN - must be confirmed",
+      "redistribution_allowed": null,
+      "evidence_on_file": "none found in this repository",
+      "notes": "Weights are gitignored and not in version control; no sidecar metadata and no committed training record names this checkpoint."
+    },
+    {
+      "id": "female3",
+      "config_slot": "Model 2 (model_paths[1])",
+      "voice_file": "assets/female3/female3.pth",
+      "voice_file_sha256": "d2140c3c03b2ac00454925ba67bc54da48e167ac32ca929ad033aced63a783f9",
+      "index_file": "assets/female3/female3_added_IVF2564_Flat_nprobe_1_female3_v2.index",
+      "index_file_sha256": "105b3f6f6e0203b707837847b1f335569bbc2fb0e688df266d71aa90ddf88c5c",
+      "source_recording": "UNKNOWN - must be confirmed",
+      "singer_or_rights_holder": "UNKNOWN - must be confirmed",
+      "recording_licence": "UNKNOWN - must be confirmed",
+      "consent_status": "UNKNOWN - must be confirmed",
+      "consent_date": "UNKNOWN - must be confirmed",
+      "verified_by": "UNKNOWN - must be confirmed",
+      "redistribution_allowed": null,
+      "evidence_on_file": "none found in this repository",
+      "notes": "Newest voice; config places it at Model 2. Weights are gitignored and not in version control; no committed record names its source."
+    },
+    {
+      "id": "mi-test",
+      "config_slot": "Model 3 (model_paths[2])",
+      "voice_file": "assets/synthesis_models/mi-test.pth",
+      "voice_file_sha256": "7b8e7127042fb897272a134fb160aa5191108be0e4496e689ce618f2b0525bc4",
+      "index_file": "assets/synthesis_models/mi-test_added_IVF1003_Flat_nprobe_1_mi-test_v2.index",
+      "index_file_sha256": "3918b8d3f7634097ad80041bd5e7e974df83dc7676ac429d86ed83c550e7c036",
+      "source_recording": "UNKNOWN - must be confirmed",
+      "singer_or_rights_holder": "UNKNOWN - must be confirmed",
+      "recording_licence": "UNKNOWN - must be confirmed",
+      "consent_status": "UNKNOWN - must be confirmed",
+      "consent_date": "UNKNOWN - must be confirmed",
+      "verified_by": "UNKNOWN - must be confirmed",
+      "redistribution_allowed": null,
+      "evidence_on_file": "none found in this repository",
+      "notes": "The name is a working name, not evidence of origin. Weights are gitignored and not in version control."
+    }
+  ]
+}
