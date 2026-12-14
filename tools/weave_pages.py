@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Weave the reading-page fragments into frontend/index.html.
-
-The site is one static HTML file with every page inside it, and the page
-sources live in frontend/pages/ so they can be edited as whole documents
-instead of as 2,000-line slices of a 14,000-line file.  This script replaces
-the five rebuilt page blocks, inserts the three new ones, and keeps the menu
-and the client-side routes in step.
-
-    python tools/weave_pages.py            # write
-    python tools/weave_pages.py --check    # report drift, write nothing
-"""
 
 from __future__ import annotations
 
@@ -42,10 +31,8 @@ NEW_PAGES = [
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
-
 def demo(name: str) -> str:
     return read(PAGES / "_demos" / f"{name}.html")
-
 
 def render(name: str) -> str:
     text = read(PAGES / f"{name}.html")
@@ -54,12 +41,10 @@ def render(name: str) -> str:
         text = text.replace('<div id="arch-demo-mount"></div>', demo("arch"))
     return text
 
-
 def replace_block(html: str, start_marker: str, end_marker: str, body: str) -> str:
     start = html.index(start_marker)
     end = html.index(end_marker, start)
     return html[:start] + start_marker + "\n" + body + "\n\n" + html[end:]
-
 
 def build(html: str) -> str:
     for name in ("architecture", "harmony", "synthesis", "translation", "chat"):
@@ -73,9 +58,6 @@ def build(html: str) -> str:
         }[name]
         html = replace_block(html, this, following, render(name))
 
-    # The three new pages form one block immediately before the demo page.
-    # Rebuild that block wholesale, so the build is idempotent and order is
-    # fixed even when a previous run left only part of it behind.
     new_block = "\n\n".join(marker + "\n" + render(name)
                            for name, _path, marker in NEW_PAGES)
     existing = [html.index(marker) for _n, _p, marker in NEW_PAGES if marker in html]
@@ -86,7 +68,6 @@ def build(html: str) -> str:
     else:
         html = html.replace(MARKERS["demo"], new_block + "\n\n" + MARKERS["demo"], 1)
 
-    # The menu: everything except the first and last entries is a reading page.
     menu = (
         '    <div class="menu-label" style="--mi:3">Instruments</div>\n'
         '    <ul class="menu-list">\n'
@@ -108,7 +89,6 @@ def build(html: str) -> str:
     html = html.replace('<div class="menu-foot" style="--mi:12">',
                         '<div class="menu-foot" style="--mi:13">', 1)
 
-    # Client routes.
     html = html.replace(
         "const PAGE_TO_ROUTE = { home: '/', about: '/about', architecture: '/architecture', harmony: '/harmony', synthesis: '/synthesis', translation: '/sentiment', chat: '/chat', demo: '/live-demo' };",
         "const PAGE_TO_ROUTE = { home: '/', about: '/about', architecture: '/architecture', harmony: '/harmony', synthesis: '/synthesis', translation: '/sentiment', chat: '/chat', singsong: '/singsong-guide', mysong: '/mysong-guide', measurements: '/measurements', demo: '/live-demo' };",
@@ -118,10 +98,7 @@ def build(html: str) -> str:
         "const ROUTE_TO_PAGE = { '': 'home', 'about': 'about', 'architecture': 'architecture', 'harmony': 'harmony', 'synthesis': 'synthesis', 'sentiment': 'translation', 'chat': 'chat', 'singsong-guide': 'singsong', 'mysong-guide': 'mysong', 'measurements': 'measurements', 'live-demo': 'demo' };",
     )
 
-    # The reading layer's stylesheet and its small instruments.
     old_css = '<link rel="stylesheet" href="/static/fonts/fonts.css?v=11">    <link rel="stylesheet" href="/static/assets/site.css?v=91">'
-    # The build must be idempotent; drop any copies an earlier run left and
-    # add exactly one, directly after the site sheet.
     html = re.sub(r'\n<link rel="stylesheet" href="/static/assets/paper\.css\?v=\d+">', '', html)
     if old_css in html:
         html = html.replace(old_css, old_css + '\n<link rel="stylesheet" href="/static/assets/paper.css?v=12">', 1)
@@ -135,7 +112,6 @@ def build(html: str) -> str:
         raise SystemExit("could not find the site.js tag to add paper.js before")
 
     return html
-
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -152,7 +128,6 @@ def main() -> int:
     INDEX.write_text(after, encoding="utf-8")
     print(f"wrote {INDEX.relative_to(ROOT)} ({len(after.splitlines())} lines)")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

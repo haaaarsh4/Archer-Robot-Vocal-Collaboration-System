@@ -1,36 +1,4 @@
 #!/usr/bin/env python3
-"""Download CC BY Cree singing recordings and optionally build paired stems.
-
-The 27 recordings below were selected because the uploader published them under
-YouTube's "Creative Commons Attribution license (reuse allowed)" setting. That
-is a real reuse licence for the recording, unlike the all-rights-reserved
-commercial Cree albums. The script records the source URL, uploader, title and
-licence next to the audio so attribution survives.
-
-The mixed songs are useful for codec/semantic adaptation and for listening.
-SingSong stage 1+2/3 also needs a vocal/instrumental pair. ``--separate`` uses
-Demucs to make one; that is source separation, not a studio stem, so treat the
-result as weakly paired training data and keep the original mix.
-
-Usage::
-
-    python tools/fetch_cree_songs.py --download
-    python tools/fetch_cree_songs.py --download --separate-ids RkRTiAiKNq0,2Xjn4jijq3A
-
-Outputs::
-
-    data/cree_songs/audio/<youtube-id>.wav
-    data/cree_songs/metadata.jsonl
-    data/cree_songs/manifest.json
-    data/cree_songs/README.md
-
-    # only with --separate:
-    data/cree_singsong/audio/<youtube-id>/{vocals,instrumental}.wav
-    data/cree_singsong/metadata.jsonl
-
-The data directories are git-ignored. Run ``--verify`` to print the measured
-hours without touching the network.
-"""
 
 from __future__ import annotations
 
@@ -66,10 +34,6 @@ class Track:
     def url(self) -> str:
         return f"https://www.youtube.com/watch?v={self.youtube_id}"
 
-
-# A conservative list: every entry is either an explicitly Cree
-# group/performer, a Cree-language song, or a Cree round-dance recording. The
-# long Little Island Cree video is a full round-dance set, not one song.
 TRACKS: tuple[Track, ...] = (
     Track(
         "03xrspXK9pY",
@@ -219,13 +183,11 @@ def _run(command: list[str], *, dry_run: bool = False) -> None:
         return
     subprocess.run(command, check=True)
 
-
 def _duration(path: Path) -> float:
     info = sf.info(str(path))
     if info.frames <= 0:
         raise RuntimeError(f"{path} is empty")
     return float(info.frames) / float(info.samplerate)
-
 
 def _download(track: Track, out: Path, *, dry_run: bool = False) -> Path:
     destination = out / "audio" / f"{track.youtube_id}.wav"
@@ -234,7 +196,7 @@ def _download(track: Track, out: Path, *, dry_run: bool = False) -> Path:
             _duration(destination)
             print(f"have {destination.name} ({_duration(destination) / 60:.1f} min)")
             return destination
-        except Exception as exc:  # noqa: BLE001 - replace a corrupt download
+        except Exception as exc:  # noqa: BLE001
             print(f"replacing {destination.name}: {exc}")
             destination.unlink(missing_ok=True)
 
@@ -272,7 +234,6 @@ def _download(track: Track, out: Path, *, dry_run: bool = False) -> Path:
     if not destination.exists():
         raise RuntimeError(f"yt-dlp reported success but {destination} is missing")
     return destination
-
 
 def _write_manifest(tracks: list[Track], out: Path) -> dict:
     rows = []
@@ -320,7 +281,6 @@ def _write_manifest(tracks: list[Track], out: Path) -> dict:
     _write_readme(rows, out)
     return manifest
 
-
 def _write_readme(rows: list[dict], out: Path) -> None:
     lines = [
         "# Cree singing corpus",
@@ -352,7 +312,6 @@ def _write_readme(rows: list[dict], out: Path) -> None:
         "",
     ]
     (out / "README.md").write_text("\n".join(lines), encoding="utf-8")
-
 
 def _separate(
     track: Track,
@@ -409,14 +368,7 @@ def _separate(
     shutil.copy2(instrumental_source, instrumental)
     print(f"paired {track.youtube_id}: {_duration(vocal) / 60:.2f} min")
 
-
 def _write_split_views(paired: Path) -> None:
-    """Expose singer-disjoint split views without copying audio.
-
-    ``prepare_dataset`` walks a plain directory tree; it does not read the
-    metadata split. Giving it ``train_audio`` prevents the dev/test singers
-    from leaking into training when the whole corpus has been separated.
-    """
     metadata = paired / "metadata.jsonl"
     if not metadata.exists():
         return
@@ -431,7 +383,6 @@ def _write_split_views(paired: Path) -> None:
             target = view / str(row["song_id"])
             if source.exists() and not target.exists():
                 target.symlink_to(source.resolve(), target_is_directory=True)
-
 
 def _write_paired_metadata(tracks: list[Track], paired: Path) -> None:
     rows = []
@@ -461,7 +412,6 @@ def _write_paired_metadata(tracks: list[Track], paired: Path) -> None:
         )
         _write_split_views(paired)
 
-
 def _verify(out: Path, paired: Path) -> int:
     manifest_path = out / "manifest.json"
     if not manifest_path.exists():
@@ -482,9 +432,8 @@ def _verify(out: Path, paired: Path) -> int:
         print(f"paired metadata: {paired / 'metadata.jsonl'}")
     return 0
 
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description='Download CC BY Cree singing recordings and optionally build paired stems.')
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--paired-root", type=Path, default=DEFAULT_PAIRED)
     parser.add_argument("--download", action="store_true", help="download missing WAVs")
@@ -530,8 +479,6 @@ def main(argv: list[str] | None = None) -> int:
             f"wrote {args.out / 'metadata.jsonl'}: "
             f"{manifest['tracks']} tracks, {manifest['hours']:.3f} h"
         )
-        # Keep the paired manifest in sync with any stems already on disk,
-        # even when this invocation only runs --verify.
         _write_paired_metadata(selected, args.paired_root)
 
     separate_ids = {
@@ -557,7 +504,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify or not args.download:
         return _verify(args.out, args.paired_root)
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

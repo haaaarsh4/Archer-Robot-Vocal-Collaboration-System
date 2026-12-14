@@ -1,26 +1,3 @@
-"""Build a large auxiliary MySong corpus from the AutoHarmonizer archive.
-
-The model shipped with the package is trained on OpenEWLD (502 public-domain
-lead sheets).  The AutoHarmonizer repository distributes 5,204 Wikifonia
-lead sheets in MusicXML (`dataset.z01` + `dataset.zip`).  Wikifonia is the same
-family of source MySong used, and the archive is ten times larger, which is the
-single biggest quality lever available for a symbolic harmonizer.
-
-This script does not silently mix the two corpora.  It:
-
-* parses every MXL in parallel;
-* removes scores whose normalized title **or transposition-invariant melody
-  signature** matches an OpenEWLD score, so the held-out test split cannot leak
-  through a duplicate arrangement (title matching alone missed 40 of 44 test
-  tunes);
-* deduplicates the auxiliary archive itself;
-* writes a JSONL cache in the same format as `data/mysong/corpus.jsonl`.
-
-The archive's own license is not a blanket license for the underlying songs;
-check `data/autoharmonizer/README` and the source repository before publishing
-derived weights.  The parser is the same one used for OpenEWLD.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -43,24 +20,20 @@ def normalize_title(value: str) -> str:
     value = re.sub(r"[^a-z0-9]+", " ", value)
     return " ".join(value.split())
 
-
 def parse_one(path_text: str) -> tuple[object | None, str | None]:
     path = Path(path_text)
     try:
         song = parse_musicxml(path)
-    except Exception as exc:  # noqa: BLE001 - a corpus build reports failures
+    except Exception as exc:  # noqa: BLE001
         return None, f"{path.name}: {type(exc).__name__}: {exc}"
-    # The archive is flat, so `path.parent.name` is just "dataset".  The file
-    # stem carries the composer and title.
     song.title = path.stem
     song.composer = "AutoHarmonizer/Wikifonia"
     song.source = str(path)
     song.song_id = f"ah-{path.stem}"
     return song, None
 
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description='Build a large auxiliary MySong corpus from the AutoHarmonizer archive.')
     parser.add_argument("--root", default="data/autoharmonizer/dataset")
     parser.add_argument("--out", default="data/mysong/corpus_extra.jsonl")
     parser.add_argument("--openewld", default="data/mysong/corpus.jsonl")
@@ -129,7 +102,6 @@ def main(argv: list[str] | None = None) -> int:
     for failure in failures[:10]:
         print(f"  failed: {failure}", file=sys.stderr)
     return 0 if kept else 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
