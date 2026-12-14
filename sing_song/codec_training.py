@@ -1,15 +1,3 @@
-"""Train the SoundStream codec from scratch.
-
-This is the part Google pre-trained on their corpus before SingSong.  The
-objective is the standard SoundStream one: multi-scale mel reconstruction,
-residual-VQ commitment/codebook loss, a multi-scale STFT discriminator with a
-hinge GAN loss, and feature matching.  It is intentionally independent of the
-SingSong transformer stages so the codec can be trained once and reused.
-
-Example (single GPU, 1 s segments)::
-
-    python -m sing_song.codec_training --audio data/singsong/corpus --out checkpoints/singsong/soundstream.pt
-"""
 from __future__ import annotations
 
 import argparse
@@ -49,7 +37,6 @@ class CodecTrainConfig:
     feature_weight: float = 100.0
     mel_weight: float = 1.0
 
-
 class STFTDiscriminator(nn.Module):
     def __init__(self, n_fft: int = 1024, hop: int = 256):
         super().__init__()
@@ -73,13 +60,12 @@ class STFTDiscriminator(nn.Module):
             win_length=self.n_fft, window=torch.hann_window(self.n_fft, device=wav.device),
             return_complex=True, center=True,
         )
-        x = torch.view_as_real(spec).permute(0, 3, 1, 2)  # [B, 2, F, T]
+        x = torch.view_as_real(spec).permute(0, 3, 1, 2)
         features: list[torch.Tensor] = []
         for layer in self.net[:-1]:
             x = layer(x)
             features.append(x)
         return self.net[-1](x), features
-
 
 class MultiScaleSTFTDiscriminator(nn.Module):
     def __init__(self, fft_sizes: tuple[int, ...], hops: tuple[int, ...]):
@@ -91,7 +77,6 @@ class MultiScaleSTFTDiscriminator(nn.Module):
     def forward(self, wav: torch.Tensor):
         outs = [d(wav) for d in self.discriminators]
         return [o[0] for o in outs], [o[1] for o in outs]
-
 
 class MultiScaleMelLoss(nn.Module):
     def __init__(self, sample_rate: int, fft_sizes: tuple[int, ...] = (512, 1024, 2048)):
@@ -115,17 +100,7 @@ class MultiScaleMelLoss(nn.Module):
             loss = loss + torch.linalg.vector_norm(r - f) / (torch.linalg.vector_norm(r) + 1e-7)
         return loss / len(self.mels)
 
-
 class AudioClips(Dataset):
-    """Random one-second crops without decoding a whole track per step.
-
-    The naive implementation loaded and resampled the full song in every
-    ``__getitem__``. At 200k steps x batch 16 that is millions of full-track
-    decodes, which turns a GPU run into a disk benchmark. This class reads only
-    the crop it needs from WAV/FLAC; formats libsndfile cannot seek (MP3, M4A)
-    fall back to a full decode, which is correct but slower.
-    """
-
     _FAST_SUFFIXES = {".wav", ".flac", ".ogg"}
 
     def __init__(
@@ -154,7 +129,6 @@ class AudioClips(Dataset):
                 info = sf.info(str(path))
                 self._meta.append((path, int(info.samplerate), int(info.frames)))
             except Exception:
-                # libsndfile refused the container; librosa will handle it.
                 self._meta.append((path, None, None))
 
     def __len__(self) -> int:
@@ -200,7 +174,6 @@ class AudioClips(Dataset):
             else:
                 clip = clip[:self.segment_samples]
         return torch.from_numpy(clip).float()
-
 
 class SoundStreamTrainer:
     def __init__(self, cfg: CodecConfig, train: CodecTrainConfig):
@@ -254,7 +227,6 @@ class SoundStreamTrainer:
         with torch.no_grad():
             _, _, _ = self.generator(real)
 
-        # Discriminator update
         recon, _, _ = self.generator(real)
         d_loss, real_feats = self._d_loss(real, recon)
         self.opt_d.zero_grad(set_to_none=True)
@@ -262,7 +234,6 @@ class SoundStreamTrainer:
         torch.nn.utils.clip_grad_norm_(self.discriminator.parameters(), self.train_cfg.grad_clip)
         self.opt_d.step()
 
-        # Generator update
         recon, _, vq_loss = self.generator(real)
         mel = self.mel(real, recon)
         adv, fm = self._g_loss(real, recon, real_feats)
@@ -295,7 +266,6 @@ class SoundStreamTrainer:
             "step": self.step,
         }, path)
 
-
 def train_codec(
     audio_dir: str | Path,
     output_path: str | Path,
@@ -303,7 +273,6 @@ def train_codec(
     cfg: CodecConfig | None = None,
     train: CodecTrainConfig | None = None,
 ) -> dict:
-    """Train on a directory tree of audio files; returns the final metrics."""
     cfg = cfg or CodecConfig()
     train = train or CodecTrainConfig()
     torch.manual_seed(train.seed)
@@ -337,7 +306,6 @@ def train_codec(
     trainer.save(output_path)
     return last
 
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train the SoundStream codec for SingSong")
     parser.add_argument("--audio", required=True, help="directory of training audio")
@@ -356,7 +324,6 @@ def main() -> None:
             num_workers=args.workers,
         ),
     )
-
 
 if __name__ == "__main__":
     main()

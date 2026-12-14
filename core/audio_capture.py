@@ -17,7 +17,6 @@ _DTYPE_TO_NUMPY = {
 
 
 class AudioCapture:
-
     def __init__(self):
         cfg = get_config()
         self.sample_rate  = cfg["audio"]["sample_rate"]

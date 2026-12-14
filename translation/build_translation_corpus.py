@@ -12,7 +12,6 @@ EN_SUFFIX = "_en.txt"
 
 
 def find_pairs(data_dir: Path) -> List[Tuple[Path, Path]]:
-    """Find every *_cr.txt that has a matching *_en.txt in the same folder."""
     pairs = []
     cr_files = sorted(data_dir.rglob(f"*{CR_SUFFIX}"))
     logger.info(f"Found {len(cr_files)} candidate Cree files under {data_dir}")
@@ -28,11 +27,9 @@ def find_pairs(data_dir: Path) -> List[Tuple[Path, Path]]:
     logger.info(f"Matched {len(pairs)} Cree/English file pairs")
     return pairs
 
-
 def read_lines(path: Path) -> List[str]:
     with open(path, "r", encoding="utf-8") as f:
         return [line.strip() for line in f if line.strip()]
-
 
 def extract_sentence_pairs(cr_path: Path, en_path: Path) -> List[Tuple[str, str]]:
     cr_lines = read_lines(cr_path)
@@ -50,7 +47,6 @@ def extract_sentence_pairs(cr_path: Path, en_path: Path) -> List[Tuple[str, str]
         f"line-by-line zip"
     )
     return align_sequences(cr_lines, en_lines, band=200)
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -74,7 +70,6 @@ def main():
             f.write(json.dumps({"cree": cree, "english": english}, ensure_ascii=False) + "\n")
 
     logger.info(f"Wrote {len(all_sentence_pairs)} sentence pairs to {args.out}")
-
 
 if __name__ == "__main__":
     main()

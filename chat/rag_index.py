@@ -16,15 +16,13 @@ _CHUNK_OVERLAP_CHARS = 150
 @dataclass
 class Chunk:
     text: str
-    source: str          # filename the chunk came from
-    chunk_index: int      # position within that file
-
+    source: str
+    chunk_index: int
 
 @dataclass
 class RetrievedChunk:
     chunk: Chunk
     score: float
-
 
 def _chunk_text(text: str, source: str) -> list[Chunk]:
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
@@ -40,7 +38,6 @@ def _chunk_text(text: str, source: str) -> list[Chunk]:
             if len(para) <= _CHUNK_SIZE_CHARS:
                 buf = para
             else:
-                # a single paragraph longer than one chunk: slide a window over it
                 start = 0
                 while start < len(para):
                     end = start + _CHUNK_SIZE_CHARS
@@ -52,9 +49,8 @@ def _chunk_text(text: str, source: str) -> list[Chunk]:
 
     return [Chunk(text=c, source=source, chunk_index=i) for i, c in enumerate(chunks)]
 
-
 class SongNotesIndex:
-    def __init__(self, notes_dir: str | Path = "song_notes", cache_dir: str | Path | None = None):
+    def __init__(self, notes_dir: str | Path = "data/song_notes", cache_dir: str | Path | None = None):
         self.notes_dir = Path(notes_dir)
         self.cache_dir = Path(cache_dir) if cache_dir else self.notes_dir / ".cache"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -90,7 +86,7 @@ class SongNotesIndex:
         new_chunks_needing_embed: list[Chunk] = []
         cache_offset_by_key: dict[str, tuple[int, int]] = manifest.get("_offsets", {})
 
-        model = None  # loaded only if we actually need to embed something
+        model = None
 
         for f in files:
             content = f.read_text(encoding="utf-8", errors="ignore")
@@ -145,7 +141,7 @@ class SongNotesIndex:
             return []
         model = self._get_model()
         q_vec = model.encode([question], normalize_embeddings=True, show_progress_bar=False)[0]
-        scores = self._embeddings @ q_vec  # cosine similarity (both sides normalized)
+        scores = self._embeddings @ q_vec
         top_idx = np.argsort(-scores)[:top_k]
         results = [
             RetrievedChunk(chunk=self._chunks[i], score=float(scores[i]))

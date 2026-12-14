@@ -19,7 +19,7 @@ from infer.module.models import (
 
 try:
     from voice_clarity import apply_voice_clarity
-except ImportError:  # imported as neural_env.rvc_pipeline
+except ImportError:
     from neural_env.voice_clarity import apply_voice_clarity
 
 try:
@@ -41,7 +41,6 @@ def _resample_np(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
     import librosa
     return librosa.resample(audio, orig_sr=orig_sr, target_sr=target_sr, res_type="soxr_vhq")
 
-
 _HP_B, _HP_A = signal.butter(N=5, Wn=48, btype="high", fs=16000)
 
 
@@ -59,7 +58,6 @@ def _change_rms(data1: np.ndarray, sr1: int, data2: np.ndarray, sr2: int, rate: 
     ).numpy()
     return scaled.astype(np.float32)
 
-
 class RMVPEPitchExtractor:
     def __init__(self, model_path: str, device: str = "cpu", is_half: bool = False):
         self._rmvpe = RMVPE(model_path, is_half=is_half, device=device)
@@ -68,7 +66,6 @@ class RMVPEPitchExtractor:
     def infer(self, audio_16k: np.ndarray, thred: float = 0.03) -> np.ndarray:
         with self._lock:
             return self._rmvpe.infer_from_audio(audio_16k, thred=thred)
-
 
 class RVCOfflineVoice:
     _hubert_cache: dict = {}
@@ -80,11 +77,6 @@ class RVCOfflineVoice:
         self.model_path = model_path
         self.index_path = index_path
         self.is_half = bool(is_half) and self.device.type == "cuda"
-        # Was unconditionally True whenever device == "cpu". int8 dynamic
-        # quantization is a real speed win on a weak CPU, but it measurably
-        # degrades the phonetic features HuBERT extracts, the official
-        # WebUI never quantizes. Now opt-in, defaulting to off, since sound
-        # quality is the stated priority.
         self.quantized = bool(quantize_hubert) and self.device.type == "cpu"
 
         cpt = torch.load(model_path, map_location="cpu")
@@ -193,18 +185,6 @@ class RVCOfflineVoice:
                 r = filter_radius if filter_radius % 2 == 1 else filter_radius + 1
                 f0 = signal.medfilt(f0, kernel_size=r)
 
-            # A median filter alone kills single-frame pitch-tracking
-            # glitches, but it also flattens genuine gradual pitch
-            # movement (vibrato, portamento, note-to-note glides) into
-            # short flat plateaus with hard jumps between them, that
-            # staircase shape is exactly what reads as "auto-tuned" or
-            # "robotic" instead of sung, even when every individual pitch
-            # value is accurate. Savitzky-Golay fits a local polynomial
-            # through a short window instead of just picking the middle
-            # value, so it follows a real glide's actual shape rather
-            # than stepping through it. Window kept short (70ms) so it
-            # smooths frame jitter without also flattening real vibrato,
-            # which cycles faster than that.
             if len(f0) >= 9:
                 win = min(7, len(f0) if len(f0) % 2 == 1 else len(f0) - 1)
                 if win >= 5:
@@ -212,14 +192,6 @@ class RVCOfflineVoice:
                     f0 = np.clip(f0, 0.0, None)
 
             f0_min, f0_max = 50.0, 1100.0
-            # Diagnostic only, if a large fraction of the (already
-            # transposed) voiced frames sit outside the model's valid pitch
-            # embedding range, they get clamped to the same edge bin below,
-            # which sounds exactly like "autotune": many different real
-            # pitches all collapsing onto one flat note. This surfaces that
-            # as a printed percentage rather than silently clamping and
-            # leaving it a mystery why a given transpose value sounds
-            # robotic while another doesn't.
             voiced_f0 = f0[~uv] if np.any(~uv) else f0
             if len(voiced_f0):
                 out_of_range = np.sum((voiced_f0 < f0_min) | (voiced_f0 > f0_max))
@@ -276,20 +248,6 @@ class RVCOfflineVoice:
         if rms_mix_rate != 1.0:
             out = _change_rms(audio_16k_for_rms, 16000, out, self.tgt_sr, rms_mix_rate)
 
-        # WHAT EVERY TRAINED VOICE GETS ON THE WAY OUT.
-        #
-        # The model answers with its own spectral balance, and a checkpoint
-        # trained on darker material loses the 2-5 kHz band that carries
-        # consonants. The words are there, but they are hard to make out --
-        # which is the difference between a model that sounds like a singer
-        # and one that sounds like a singer behind a blanket. The stage below
-        # measures the presence of the material the model was handed and
-        # restores at most `presence_max_lift_db` of the gap, with no cut when
-        # the model is already bright enough, then guarantees the result never
-        # leaves above full scale. It is shared by every voice, live chunk and
-        # offline render alike, so one model cannot be quietly muddier than
-        # the next. See neural_env/voice_clarity.py for the measurement and
-        # tests/test_voice_clarity.py for what it is held to.
         clarity = clarity or {}
         out = apply_voice_clarity(
             out, self.tgt_sr,

@@ -9,7 +9,6 @@ try:
 except ImportError:
     _joblib = None
 
-
 @dataclass
 class PhonemeProfile:
     vowel_color    : float = 0.5
@@ -18,7 +17,6 @@ class PhonemeProfile:
     detected_class : str   = "neutral"
     confidence     : float = 0.0
     influence      : float = 0.0
-
 
 class CreeTokenizer:
     CREE_PHONEME_PROFILES = {
@@ -48,7 +46,6 @@ class CreeTokenizer:
         else:
             logger.info("Cree tokenizer disabled, running in neutral mode")
 
-
     def _load_model(self):
         if self.model_path is None:
             logger.warning(
@@ -68,7 +65,6 @@ class CreeTokenizer:
             logger.error(f"Failed to load Cree model: {e}")
             self._model = None
 
-
     def analyze(self, frame: np.ndarray) -> PhonemeProfile:
         if not self.enabled:
             return self._neutral_profile
@@ -77,7 +73,6 @@ class CreeTokenizer:
             return self._model_predict(frame)
         else:
             return self._heuristic_analyze(frame)
-
 
     def _model_predict(self, frame: np.ndarray) -> PhonemeProfile:
         try:

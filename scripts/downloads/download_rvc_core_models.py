@@ -29,7 +29,6 @@ def _download(url: str, dest: Path) -> None:
     urllib.request.urlretrieve(url, dest, reporthook=_report)
     print()
 
-
 if __name__ == "__main__":
     for url, dest, size_hint in FILES:
         if dest.exists():
@@ -47,4 +46,9 @@ if __name__ == "__main__":
         "\nDone. assets/rmvpe/rmvpe.pt matches pitch.rmvpe.model_path in "
         "config.yaml. assets/hubert/hubert_base.pt is the conventional RVC "
         "location used by rvc_pipeline.py."
+    )
+    print(
+        "These are the shared RVC core files, not trained voices. A trained "
+        "voice needs its source, licence and the singer's permission recorded "
+        "in docs/voice-provenance.json before release."
     )

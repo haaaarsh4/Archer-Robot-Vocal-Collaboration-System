@@ -1,20 +1,3 @@
-"""The trained MySong model: arrays plus the small amount of metadata needed.
-
-The model is tiny (a few hundred kilobytes).  It is a generative
-model of chord sequences with a melody-observation likelihood, not a neural
-network, so it runs on a CPU at interactive speed and can be inspected.
-
-State space
------------
-60 core triads: ``root * 5 + quality`` in :data:`mysong.theory.CORE_QUALITIES`
-order.  The mode (major/minor) selects a different transition matrix, exactly
-as in MySong, but the melody-observation matrix is shared because the corpus
-does not support two reliable matrices.
-
-Everything stored as a "log" array is a natural logarithm of a probability
-(rows normalised unless documented otherwise).
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,12 +15,8 @@ from mysong.theory import CORE_QUALITIES, Chord, core_index
 MODEL_VERSION = 1
 DEFAULT_MODEL = Path("data/mysong/model/mysong.npz")
 
-#: Chord lengths the decoder may use, in quarter notes.  The corpus rarely
-#: writes a chord shorter than a beat or longer than four bars.
 DEFAULT_DURATIONS: tuple[float, ...] = (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0)
 
-#: Meter buckets (beats per bar) with enough corpus support to estimate a
-#: duration prior.  Anything else falls back to the 4/4 bucket.
 DEFAULT_METERS: tuple[float, ...] = (2.0, 3.0, 4.0, 6.0)
 
 
@@ -56,28 +35,7 @@ class ModelMeta:
     def to_json(self) -> str:
         return json.dumps(self.__dict__, indent=2, sort_keys=True)
 
-
 class MySongModel:
-    """Container for the learned potentials.
-
-    Attributes
-    ----------
-    transition : (2, 60, 60)
-        ``transition[mode, previous, next]`` log-probabilities.
-    start, end : (2, 60)
-        Virtual start/end chord distributions.
-    observation : (60, 12)
-        ``log P(melody pitch class | chord)``.
-    durations : (D,)
-        Candidate chord lengths in quarter notes.
-    duration_logprob : (M, D)
-        Prior over lengths for each meter bucket.
-    phase_logprob : (M, 3)
-        Per-change prior for downbeat / half-bar / other positions.
-    extension : dict[str, (Q,)]
-        ``log P(full quality | core quality)`` over ``extension_qualities``.
-    """
-
     def __init__(
         self,
         *,
@@ -122,7 +80,6 @@ class MySongModel:
         self.tagger = tagger
         self.meta = meta
 
-    # -- basic properties ------------------------------------------------ #
     @property
     def n_states(self) -> int:
         return int(self.transition.shape[-1])
@@ -142,7 +99,6 @@ class MySongModel:
                 best = index
         return best
 
-    # -- serialisation --------------------------------------------------- #
     def save(self, path: str | Path = DEFAULT_MODEL) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,18 +181,15 @@ class MySongModel:
 
                     tagger = Tagger.load(tagger_path)
                     break
-                except Exception:  # pragma: no cover - optional dependency
+                except Exception:  # pragma: no cover
                     tagger = None
-            # An optional second tagger turns the observation model into a
-            # two-model ensemble.  This is how the large-corpus tagger can be
-            # combined with the small one without retraining either.
             second = path.with_name(path.stem + "_tagger2.npz")
             if tagger is not None and second.exists():
                 try:
                     from mysong.neural import Tagger, TaggerEnsemble
 
                     tagger = TaggerEnsemble([tagger, Tagger.load(second)])
-                except Exception:  # pragma: no cover - optional dependency
+                except Exception:  # pragma: no cover
                     pass
             return cls(
                 transition=data["transition"],
@@ -261,7 +214,6 @@ class MySongModel:
                 tagger=tagger,
             )
 
-    # -- convenience ----------------------------------------------------- #
     def state_chord(self, state: int, bass: int | None = None) -> Chord:
         root, qindex = divmod(int(state), len(CORE_QUALITIES))
         return Chord(root, CORE_QUALITIES[qindex], bass)
@@ -295,9 +247,8 @@ class MySongModel:
             + (f" [{', '.join(extras)}]" if extras else "")
         )
 
-    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+    def __repr__(self) -> str:  # pragma: no cover
         return f"<MySongModel {self.meta.songs} songs, states={self.n_states}>"
-
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()

@@ -1,21 +1,3 @@
-"""End-to-end SingSong inference.
-
-The system is a three-stage cascade:
-
-    vocal waveform
-      -> semantic tokens (25 Hz)
-      -> stage 1+2: instrumental semantic + coarse tokens
-      -> stage 3: fine tokens conditioned on coarse
-      -> SoundStream decode
-      -> instrumental, mixed with the untouched input vocal
-
-Long audio is generated with the paper's 50%-overlap sliding window: each 10 s
-window is conditioned on that window of vocal, decoded independently, and the
-overlap is equal-power crossfaded into the output.  The model API also accepts a
-same-layout decoder prompt (``prompt_tokens``) for checkpoints trained with the
-paper's continuation objective; the default scheduler does not invent a prompt
-that would be out of distribution.
-"""
 from __future__ import annotations
 
 import io
@@ -38,7 +20,6 @@ from .tokens import FineLayout, Stage12Layout
 class SingSongNotReady(RuntimeError):
     pass
 
-
 class SingSongEngine:
     def __init__(self, cfg: SingSongConfig | None = None):
         self.cfg = cfg or load_sing_song_config()
@@ -52,7 +33,6 @@ class SingSongEngine:
         self.load_error: str | None = None
         self.load_seconds: float | None = None
 
-    # Loading and status
     @staticmethod
     def _resolve_device(value: str) -> torch.device:
         if value in (None, "", "auto"):
@@ -105,7 +85,7 @@ class SingSongEngine:
             self.fine = self._load_transformer(
                 build_fine(self.cfg.fine), self.cfg.fine_path
             )
-        except Exception as exc:  # noqa: BLE001 - surfaced through /singsong/status
+        except Exception as exc:  # noqa: BLE001
             self.load_error = str(exc)
             raise
         self.load_seconds = round(time.perf_counter() - start, 2)
@@ -126,7 +106,6 @@ class SingSongEngine:
             )
         return model.to(self.device, dtype=self.dtype).eval()
 
-    # Generation
     @torch.no_grad()
     def generate(
         self,
@@ -135,12 +114,6 @@ class SingSongEngine:
         *,
         prompt_tokens: torch.Tensor | None = None,
     ) -> dict:
-        """Generate an instrumental for a mono vocal waveform.
-
-        Returns ``instrumental`` and ``mix`` at ``sample_rate`` plus metadata.
-        The input vocal is never codec-round-tripped; the paper 
-        mixes the original waveform with the decoded instrumental.
-        """
         if not self.loaded:
             self.load()
         assert self.codec is not None and self.semantic is not None
@@ -222,9 +195,6 @@ class SingSongEngine:
                 decoded = _resample_np(decoded, sr16, sample_rate)
             decoded = _fit_array(decoded, window_n)
 
-            # Equal-power overlap-add.  Every window has the same weight shape,
-            # so the sum of weights is 1 in the interior and the fade-in/out at
-            # the two ends is a raised cosine.
             w = _window_weights(window_n, hop_n, first=wi == 0, last=wi == len(starts) - 1)
             instrumental[start:start + window_n] += decoded * w
             weight[start:start + window_n] += w
@@ -293,7 +263,6 @@ class SingSongEngine:
         buf.seek(0)
         return buf.read(), result
 
-
 def _resample_np(audio: np.ndarray, sr: int, target: int) -> np.ndarray:
     if sr == target:
         return audio.astype(np.float32, copy=False)
@@ -301,14 +270,12 @@ def _resample_np(audio: np.ndarray, sr: int, target: int) -> np.ndarray:
 
     return librosa.resample(audio, orig_sr=sr, target_sr=target, res_type="soxr_hq").astype(np.float32)
 
-
 def _fit_array(audio: np.ndarray, length: int) -> np.ndarray:
     if audio.size == length:
         return audio.astype(np.float32, copy=False)
     if audio.size > length:
         return audio[:length].astype(np.float32, copy=False)
     return np.pad(audio, (0, length - audio.size)).astype(np.float32)
-
 
 def _fit_frames(tokens: torch.Tensor, frames: int) -> torch.Tensor:
     if tokens.ndim == 1:
@@ -323,15 +290,10 @@ def _fit_frames(tokens: torch.Tensor, frames: int) -> torch.Tensor:
     )
     return torch.cat((tokens, pad), dim=1)
 
-
 def _window_weights(n: int, hop: int, *, first: bool, last: bool) -> np.ndarray:
-    """Raised-cosine window that sums to one across a 50% overlap."""
     if n <= 1:
         return np.ones(n, dtype=np.float32)
     ramp = np.linspace(0.0, 1.0, max(2, min(hop, n // 2)), endpoint=False)
-    # Linear, complementary fades sum to exactly one across the overlap.  An
-    # equal-power (sin/cos) pair would sum in energy but dip in amplitude when
-    # the two windows are correlated, which is audible on sustained notes.
     fade_in = ramp.astype(np.float32)
     fade_out = (1.0 - ramp).astype(np.float32)
     w = np.ones(n, dtype=np.float32)
@@ -343,7 +305,6 @@ def _window_weights(n: int, hop: int, *, first: bool, last: bool) -> np.ndarray:
     if last:
         w[-m:] = 1.0
     return w
-
 
 def engine_from_config(cfg: SingSongConfig | None = None) -> SingSongEngine:
     return SingSongEngine(cfg)

@@ -1,12 +1,3 @@
-# nêhiyawêwin orthography: SRO, syllabics, and the checks that keep a sentence
-# from being half English.
-#
-# The conversion tables are the ones behind itwêwina (GiellaLT lang-crk,
-# Latn-to-Cans.xfscript and Cans-to-Latn.xfscript, ALTLab / University of
-# Alberta with the Maskwacîs Education Schools Commission and First Nations
-# University). They are data, not invention, and every rule below is tested
-# against the canonical example atim -> ᐊᑎᒼ.
-
 SRO_VOWELS = ("a", "e", "i", "o")
 LONG_VOWELS = {"a": "â", "e": "ê", "i": "î", "o": "ô"}
 
@@ -48,7 +39,6 @@ _SRO_TO_CANS: dict[str, str] = {}
 def _add(sro: str, cans: str) -> None:
     _SRO_TO_CANS[sro] = cans
 
-
 for _c, _row in _W_SERIES.items():
     for _v, _g in _row.items():
         _add(_c + "w" + _v, _g)
@@ -88,28 +78,18 @@ def macron_to_circumflex(text: str) -> str:
         "Ā": "Â", "Ē": "Ê", "Ī": "Î", "Ō": "Ô",
     }))
 
-
 def is_syllabics(ch: str) -> bool:
     cp = ord(ch)
     return any(lo <= cp <= hi for lo, hi in _SYLLABICS_RANGES)
 
-
 def looks_like_syllabics(text: str) -> bool:
     return any(is_syllabics(ch) for ch in str(text))
 
-
 def normalize_sro(text: str) -> str:
-    """NFC, macrons to circumflexes, lowercase, collapsed whitespace.
-
-    Long-vowel marks are preserved: removing them would turn different words
-    into the same string (nêhiyaw / nehiyaw), which is exactly the damage a
-    lazy normaliser does to a language that marks length.
-    """
     text = unicodedata.normalize("NFC", str(text))
     text = macron_to_circumflex(text)
     text = text.replace("|", " ").replace("\u2010", "-").replace("\u2014", "-")
     return re.sub(r"\s+", " ", text).strip().lower()
-
 
 def to_syllabics(sro: str) -> str:
     text = normalize_sro(sro).replace("e", "ê")
@@ -126,7 +106,6 @@ def to_syllabics(sro: str) -> str:
             out.append(text[i])
             i += 1
     return "".join(out)
-
 
 def to_sro(syllabics: str, long_vowels: str = "circumflex") -> str:
     text = unicodedata.normalize("NFC", str(syllabics))
@@ -159,8 +138,6 @@ def to_sro(syllabics: str, long_vowels: str = "circumflex") -> str:
         }))
     return text
 
-
-# Words that carry almost no meaning on their own but identify a language.
 _EN_STOP = {
     "the", "and", "of", "to", "in", "is", "was", "were", "that", "this",
     "for", "with", "he", "she", "they", "his", "her", "their", "you", "not",
@@ -175,11 +152,6 @@ _CR_STOP = {
 
 
 def lang_guess(text: str) -> str:
-    """'crk', 'eng' or 'mixed' from the words that actually appear.
-
-    Character ratios alone are not enough: 'the' is made only of letters Cree
-    uses. Function words and long-vowel marks are the reliable signal.
-    """
     t = normalize_sro(text)
     if looks_like_syllabics(t):
         return "crk"
@@ -193,10 +165,8 @@ def lang_guess(text: str) -> str:
         return "crk"
     if en > cr and en > 0.04:
         return "eng"
-    # Unknown but plausible Cree: short words, few Latin-only consonants.
     odd = sum(bool(re.search(r"[bdfgjqvxz]", w)) for w in words) / len(words)
     return "crk" if odd < 0.05 and diacritic > 0 else "mixed"
-
 
 def cree_word_ratio(text: str) -> float:
     words = re.findall(r"[^\W\d_]+", normalize_sro(text), flags=re.UNICODE)
@@ -210,7 +180,6 @@ def cree_word_ratio(text: str) -> float:
             if not re.search(r"[bdfgjqvxz]", w):
                 good += 1
     return good / len(words)
-
 
 def syllabify(sro: str) -> list[str]:
     word = normalize_sro(sro)
@@ -233,8 +202,6 @@ def syllabify(sro: str) -> list[str]:
         i = j
     return [c for c in chunks if c]
 
-
-# The canonical checks from the converter's own test cases.
 assert to_syllabics("atim") == "ᐊᑎᒼ", to_syllabics("atim")
 assert to_sro("ᐊᑎᒼ") == "atim", to_sro("ᐊᑎᒼ")
 assert to_syllabics("tânisi") == "ᑖᓂᓯ", to_syllabics("tânisi")

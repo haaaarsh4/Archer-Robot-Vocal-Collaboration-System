@@ -1,15 +1,3 @@
-"""Command line entry points.
-
-    python -m mysong.cli corpus          # parse OpenEWLD into a cache
-    python -m mysong.cli train           # estimate the model (CPU, ~1 minute)
-    python -m mysong.cli status          # what is installed / trained
-    python -m mysong.cli analyze take.wav
-    python -m mysong.cli render take.wav --out renders/take --style jazz
-
-The CLI uses the same functions as the HTTP app, so a result
-reproduced on the command line is the result the app returns.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -41,7 +29,6 @@ def _cmd_corpus(args: argparse.Namespace) -> int:
     for path, error in failures[:5]:
         print(f"  failed: {Path(path).name}: {error}", file=sys.stderr)
     return 0
-
 
 def _cmd_train(args: argparse.Namespace) -> int:
     config = TrainConfig(
@@ -84,7 +71,6 @@ def _cmd_train(args: argparse.Namespace) -> int:
         print("done")
     return 0
 
-
 def _cmd_status(args: argparse.Namespace) -> int:
     payload: dict = {"model": str(args.model), "corpus": str(args.cache)}
     try:
@@ -110,7 +96,6 @@ def _cmd_status(args: argparse.Namespace) -> int:
         payload["corpus_error"] = str(exc)
     print(json.dumps(payload, indent=2))
     return 0 if "model_error" not in payload else 1
-
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
     from mysong.pipeline import analyze_song
@@ -160,7 +145,6 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         print(f"warning: {warning}", file=sys.stderr)
     return 0
 
-
 def _cmd_render(args: argparse.Namespace) -> int:
     from mysong.pipeline import create_song
 
@@ -198,7 +182,6 @@ def _cmd_render(args: argparse.Namespace) -> int:
             print(f"warning: {warning}", file=sys.stderr)
     return 0
 
-
 def _cmd_evaluate(args: argparse.Namespace) -> int:
     from mysong.evaluate import evaluate_corpus, format_report
 
@@ -217,7 +200,6 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"wrote {args.output}")
     return 0
-
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mysong", description="MySong-style accompaniment generation")
@@ -297,12 +279,10 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.set_defaults(func=_cmd_evaluate)
     return parser
 
-
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

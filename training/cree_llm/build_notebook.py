@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""Assemble Cree_LLM_Training.ipynb from the readable cell sources in cells/.
-
-Each cell is either ``NN_name.md`` (markdown) or ``NN_name.py`` (code).  The
-notebook is generated, never hand-edited, so the sources and the .ipynb cannot
-drift apart:
-
-    python training/cree_llm/build_notebook.py           # write the notebook
-    python training/cree_llm/build_notebook.py --check   # fail if out of date
-"""
 
 from __future__ import annotations
 
@@ -18,17 +9,21 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CELLS = HERE / "cells"
+MARKDOWN = HERE / "markdown_cells.json"
 OUT = HERE.parent / "notebooks" / "Cree_LLM_Training.ipynb"
 
 
 def load_cells() -> list[dict]:
-    files = sorted(p for p in CELLS.iterdir() if p.suffix in {".md", ".py"})
-    if not files:
+    markdown = json.loads(MARKDOWN.read_text(encoding="utf-8"))
+    entries = [(name, "markdown", text) for name, text in markdown.items()]
+    entries += [(p.name, "code", p) for p in CELLS.iterdir() if p.suffix == ".py"]
+    if not entries:
         raise SystemExit(f"no cells in {CELLS}")
     out: list[dict] = []
-    for path in files:
-        source = path.read_text(encoding="utf-8").rstrip("\n").splitlines(keepends=True)
-        if path.suffix == ".md":
+    for name, kind, value in sorted(entries, key=lambda item: item[0]):
+        raw = value.read_text(encoding="utf-8") if kind == "code" else value
+        source = raw.rstrip("\n").splitlines(keepends=True)
+        if kind == "markdown":
             out.append({"cell_type": "markdown", "metadata": {}, "source": source})
         else:
             out.append({
@@ -40,9 +35,7 @@ def load_cells() -> list[dict]:
             })
     return out
 
-
 def validate(nb: dict) -> None:
-    """Fail on a malformed or uncompilable notebook before it reaches Colab."""
     required = {"cells", "metadata", "nbformat", "nbformat_minor"}
     missing = required - set(nb)
     if missing:
@@ -60,7 +53,6 @@ def validate(nb: dict) -> None:
                 compile(source, f"cell-{i}", "exec")
             except SyntaxError as exc:
                 raise SystemExit(f"cell {i}: {exc}") from exc
-
 
 def notebook(cells: list[dict]) -> dict:
     return {
@@ -84,7 +76,6 @@ def notebook(cells: list[dict]) -> dict:
         "nbformat_minor": 5,
     }
 
-
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
@@ -106,7 +97,6 @@ def main() -> int:
     OUT.write_text(rendered, encoding="utf-8")
     print(f"wrote {OUT} ({len(load_cells())} cells, {len(rendered) // 1024} KiB)")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

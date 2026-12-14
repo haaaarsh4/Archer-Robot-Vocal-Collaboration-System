@@ -4,7 +4,6 @@ from loguru import logger
 from config.config_loader import get_config
 
 class Preprocessor:
-
     LOG_EVERY_N = 43
 
     def __init__(self):

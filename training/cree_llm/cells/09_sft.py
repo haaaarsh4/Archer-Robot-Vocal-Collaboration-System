@@ -1,26 +1,8 @@
-# Supervised instruction tuning.
-#
-# Only the assistant's tokens contribute to the loss. The schedule is short and
-# the learning rate is lower than CPT: this stage is teaching a format and a
-# behaviour, not a language, and over-training it flattens the variety of the
-# replies into one template.
-#
-# SFT is built on CPT, never on the bare base model. After a disconnect the
-# kernel has no memory of CPT, so the adapter is loaded from Drive explicitly;
-# training instruction-following on an untuned base would produce a model that
-# answers neatly in English and cannot write Cree at all.
 train_rows = read_jsonl(PROC / "sft_train.jsonl")
 val_rows = read_jsonl(PROC / "sft_val.jsonl")
 
 def _file_digest(path: Path) -> str:
-    """Cheap identity for an instruction set.
-
-    The row count is not enough: changing which passages are used as retrieval
-    distractors leaves the count identical and the examples different, and the
-    stage would then be skipped while its adapter no longer matches the data.
-    """
     return hashlib.sha1(path.read_bytes()).hexdigest()[:16]
-
 
 _SFT_KEY = fingerprint(
     base=CFG.base_model, seq=CFG.seq_len, lora=CFG.lora_r,
@@ -71,7 +53,6 @@ def reply(prompt: str, max_new_tokens: int = 120, system: str = SYSTEM) -> str:
     new = out[0][ids["input_ids"].shape[1]:]
     model.train()
     return decode_ids(tok, new).strip()
-
 
 print("\nHeld-out prompts, after tuning")
 for row in val_rows[: (1 if SMOKE else 4)]:

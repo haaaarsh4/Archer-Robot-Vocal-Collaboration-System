@@ -15,7 +15,6 @@ class SVSConfig:
     diffsinger_timeout_s: float = 600.0
     default_voice_index: int = 0
 
-
 class ScratchToSungVoice:
     def __init__(self, neural_timbre, config: SVSConfig | None = None):
         self.neural_timbre = neural_timbre

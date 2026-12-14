@@ -1,31 +1,8 @@
-"""The discrete vocabulary SingSong actually models, in one place.
-
-The paper (Donahue et al., 2023) factorises instrumental audio into
-
-    semantic  : 25 codes/second, 1024-entry codebook (w2v-BERT + k-means)
-    coarse    : 4 x 50 codes/second, 1024-entry codebooks (SoundStream RVQ 0-3)
-    fine      : 8 x 50 codes/second, 1024-entry codebooks (SoundStream RVQ 4-11)
-
-and models ``P(Sem(y), Coarse(y) | Feats(x))`` followed by
-``P(Fine(y) | Coarse(y))``.  The two modelled sequences therefore have
-different lengths and different valid vocabularies at every position:
-
-    stage 1+2 target, 10 s : [250 semantic][500 q0 q1 q2 q3 ...]  = 2250
-    stage 3 target,   10 s : [2000 coarse prefix][4000 fine]      = 6000
-
-The acoustic codes in the paper are flattened in *frame-major* order: all
-four coarse books for time step 0, then all four for time step 1, and so on.
-That ordering is what keeps a 50 Hz stream aligned with the 25 Hz semantic
-stream and is what the constrained sampler below assumes.  Nothing in this
-module imports torch, so the layout can be tested without a model or weights.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Iterable
 
-# The paper uses 1024 codes per book and two sentinels (start-of-sequence and
-# padding; padding is unused because every sequence has a fixed length).
 CODEBOOK_SIZE = 1024
 NUM_COARSE_QUANTIZERS = 4
 NUM_FINE_QUANTIZERS = 8
@@ -34,28 +11,20 @@ ACOUSTIC_HZ = 50
 
 STAGE12_VOCAB_SIZE = (
     CODEBOOK_SIZE + NUM_COARSE_QUANTIZERS * CODEBOOK_SIZE + 2
-)  # 5122
-FINE_VOCAB_SIZE = NUM_FINE_QUANTIZERS * CODEBOOK_SIZE + 2  # 8194
+)
+FINE_VOCAB_SIZE = NUM_FINE_QUANTIZERS * CODEBOOK_SIZE + 2
 
-STAGE12_BOS = STAGE12_VOCAB_SIZE - 2  # 5120
-STAGE12_PAD = STAGE12_VOCAB_SIZE - 1  # 5121
-FINE_BOS = FINE_VOCAB_SIZE - 2        # 8192
-FINE_PAD = FINE_VOCAB_SIZE - 1        # 8193
+STAGE12_BOS = STAGE12_VOCAB_SIZE - 2
+STAGE12_PAD = STAGE12_VOCAB_SIZE - 1
+FINE_BOS = FINE_VOCAB_SIZE - 2
+FINE_PAD = FINE_VOCAB_SIZE - 1
 
 
 def _round_frames(seconds: float, hz: int) -> int:
     return int(round(float(seconds) * hz))
 
-
 @dataclass(frozen=True)
 class Stage12Layout:
-    """Sequence layout for the joint semantic + coarse model.
-
-    ``semantic_frames`` and ``coarse_frames`` are both derived from the same
-    clip length, but kept explicit so a caller can build a short prompt (the
-    5 s continuation window) without silently changing the frame rate.
-    """
-
     semantic_frames: int
     coarse_frames: int
     codebook_size: int = CODEBOOK_SIZE
@@ -104,7 +73,6 @@ class Stage12Layout:
         return self.codebook_size + quantizer * self.codebook_size
 
     def position_range(self, position: int) -> tuple[int, int]:
-        """Half-open vocabulary range allowed at one target position."""
         if not 0 <= position < self.target_length:
             raise IndexError(position)
         if position < self.semantic_frames:
@@ -118,11 +86,6 @@ class Stage12Layout:
         return start, start + self.codebook_size
 
     def allowed_mask(self) -> list[list[bool]]:
-        """The full target-length mask, useful for tests and debugging.
-
-        Building 2250 x 5122 booleans is harmless for inspection but should not
-        be used inside the sampling loop; ``position_range`` is the hot path.
-        """
         mask: list[list[bool]] = []
         for i in range(self.target_length):
             lo, hi = self.position_range(i)
@@ -133,7 +96,6 @@ class Stage12Layout:
         return mask
 
     def build_target(self, semantic: Iterable[int], coarse: Iterable[Iterable[int]]) -> list[int]:
-        """Pack semantic ids and per-quantizer coarse ids into one sequence."""
         semantic = [int(x) for x in semantic]
         coarse = [[int(x) for x in q] for q in coarse]
         if len(semantic) != self.semantic_frames:
@@ -169,7 +131,6 @@ class Stage12Layout:
         return out
 
     def split_target(self, tokens: Iterable[int]) -> tuple[list[int], list[list[int]]]:
-        """Inverse of ``build_target``, validating every block."""
         tokens = [int(x) for x in tokens]
         if len(tokens) != self.target_length:
             raise ValueError(
@@ -203,17 +164,8 @@ class Stage12Layout:
                     coarse[q].append(token - lo)
         return semantic, coarse
 
-
 @dataclass(frozen=True)
 class FineLayout:
-    """Sequence layout for the fine acoustic model.
-
-    The coarse prefix keeps the *coarse* vocabulary ids (0..4095, interleaved)
-    and the generated fine tokens use a separate 8194-entry vocabulary with
-    eight disjoint 1024-token blocks.  The model has a separate coarse
-    embedding table, so the two vocabularies never collide.
-    """
-
     coarse_frames: int
     fine_frames: int
     codebook_size: int = CODEBOOK_SIZE
@@ -295,7 +247,6 @@ class FineLayout:
         return [token + q * self.codebook_size for q in range(self.num_coarse) for token in coarse[q]]
 
     def split_coarse_prefix(self, tokens: Iterable[int]) -> list[list[int]]:
-        """Inverse of ``build_coarse_prefix``."""
         tokens = [int(x) for x in tokens]
         if len(tokens) != self.coarse_prefix_length:
             raise ValueError(
@@ -365,10 +316,8 @@ class FineLayout:
                     fine[q].append(token - lo)
         return fine
 
-
 def stage12_layout(seconds: float = 10.0) -> Stage12Layout:
     return Stage12Layout.for_seconds(seconds)
-
 
 def fine_layout(seconds: float = 10.0) -> FineLayout:
     return FineLayout.for_seconds(seconds)

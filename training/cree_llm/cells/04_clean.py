@@ -1,11 +1,3 @@
-# Cleaning, deduplication and splitting.
-#
-# Three failures destroy a low-resource model, and each is handled explicitly:
-#   1. English hiding inside "Cree" text  -> language check per sentence.
-#   2. The same sentence in train and test -> exact + near-duplicate removal,
-#      then a document-disjoint split, then a second leakage check.
-#   3. Bag-of-words files pretending to be prose -> rejected by shape.
-
 DOCS = read_jsonl(RAW / "docs.jsonl")
 PAIRS = read_jsonl(RAW / "pairs.jsonl")
 LEXICON = jload(RAW / "lexicon.json")
@@ -28,13 +20,11 @@ def clean_text(text: str) -> str:
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
-
 def split_sentences(text: str) -> list[str]:
     text = clean_text(text)
     if looks_like_syllabics(text):
         text = to_sro(text)
     text = text.replace("᙮", ".")
-    # Paragraph breaks are sentence breaks even without punctuation.
     pieces = re.split(r"(?<=[.!?])\s+|\n+", text)
     out = []
     for piece in pieces:
@@ -46,23 +36,13 @@ def split_sentences(text: str) -> list[str]:
             out.append(piece)
     return out
 
-
 def bow_share(text: str) -> float:
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if len(lines) < 4:
         return 0.0
     return sum(bool(_BOW_LINE.match(ln)) for ln in lines) / len(lines)
 
-
 class NearDup:
-    """MinHash + banded LSH, 32 permutations, 8 bands of 4 rows.
-
-    A sentence is a duplicate when its estimated Jaccard similarity to an
-    indexed sentence is at least ``threshold``. This catches the repeated
-    refrains, quoted verses and copied dictionary examples that exact hashing
-    misses, without pulling in a dependency.
-    """
-
     _M = (1 << 61) - 1
 
     def __init__(self, threshold: float = 0.82, ngram: int = 5, perms: int = 32, bands: int = 8):
@@ -91,7 +71,7 @@ class NearDup:
         sig = self._signature(text)
         for band in range(self.bands):
             key = tuple(sig[band * self.rows:(band + 1) * self.rows])
-            for idx in self.buckets[band].get(key, ()):  # candidates only
+            for idx in self.buckets[band].get(key, ()):
                 other = self.sigs[idx]
                 same = sum(x == y for x, y in zip(sig, other))
                 if same / self.perms >= self.threshold:
@@ -110,35 +90,22 @@ class NearDup:
             self.buckets[band].setdefault(key, []).append(idx)
         return True
 
-
 def norm_key(text: str) -> str:
     return re.sub(r"[^\wâêîô]+", "", normalize_sro(text))
 
-
-# The held-out guard has to compare text the same way tools/check_cree_leakage.py
-# does, or the purge and the audit disagree and a leak survives both.
 _LEAK_SENTENCE_END = re.compile(r"[.!?;]+")
 _LEAK_SEPARATOR = re.compile(r"[^a-z'\-\u00c0-\u024f]+")
 
 
 def leak_key(text: str) -> str:
-    """The comparison key the leakage checker uses."""
     text = str(text or "").lower().replace("’", "'").replace("‘", "'")
     return " ".join(_LEAK_SEPARATOR.sub(" ", text).split())
 
-
-# Only text fields may be compared. A held-out row also carries `source` and
-# `licence`, and treating those as held-out text deleted 63,494 of 91,283 rows:
-# every Watkins row shares the licence string with the one held-out Watkins row.
 _LEAK_TEXT_FIELDS = ("text", "cree", "english", "question", "answer", "context", "content")
-# A single word is not a sentence. Half the benchmark rows have a one-word
-# English answer ("yes"), and matching those would delete every abstention
-# example in the instruction data without hiding a single real test sentence.
 _LEAK_MIN_WORDS = 2
 
 
 def leak_sentences(value, fields=_LEAK_TEXT_FIELDS):
-    """Sentences from a row's text fields, ignoring metadata."""
     if isinstance(value, str):
         for piece in _LEAK_SENTENCE_END.split(value):
             key = leak_key(piece)
@@ -154,9 +121,7 @@ def leak_sentences(value, fields=_LEAK_TEXT_FIELDS):
         for item in value:
             yield from leak_sentences(item, fields)
 
-
 def held_out_keys() -> set[str]:
-    """The sentences the evaluation reports on, read from the finished splits."""
     keys: set[str] = set()
     for name in ("parallel_test.jsonl", "lm_test.jsonl"):
         path = PROC / name
@@ -165,26 +130,11 @@ def held_out_keys() -> set[str]:
                 keys.update(leak_sentences(row))
     return keys
 
-
 def without_held_out(rows: list[dict], keys: set[str]) -> list[dict]:
-    """Rows with no sentence that the held-out split also contains."""
     if not keys:
         return rows
     return [r for r in rows if not (set(leak_sentences(r)) & keys)]
 
-
-# documents -> sentences
-# The splits are the thing every later cell reads, so they are built once and
-# then read back. Rebuilding them is not just slow: the near-duplicate filter is
-# randomised by insertion order, so a second build could produce slightly
-# different splits under the same names and quietly invalidate a benchmark that
-# was already computed.
-# One version string for the cleaned corpus, deliberately part of every stage
-# key downstream of it. Those keys are computed when this file is imported,
-# which is *before* the clean stage rewrites the files they hash, so a size-only
-# key cannot notice a rewrite that happens later in the same run. That is how a
-# purged corpus went to training with the tokenizer and CPT both "already
-# finished". Bump this whenever the cleaned data changes.
 CLEAN_VERSION = "clean-v6"
 
 _CLEAN_KEY = fingerprint(
@@ -199,7 +149,6 @@ if all(f.exists() for f in _SPLIT_FILES) and stage_done("clean", _CLEAN_KEY, req
     stats = jload(PROC / "stats.json")
     print(json.dumps(stats, indent=2, ensure_ascii=False))
 else:
-    # documents -> sentences
     NOTES = [d for d in DOCS if d["kind"] == "song-notes"]
     DOCS = [d for d in DOCS if d["kind"] != "song-notes"]
 
@@ -215,10 +164,6 @@ else:
         historical = doc.get("dialect") in {"historical", "watkins1865"}
         for sent in split_sentences(doc["text"]):
             guess, ratio = lang_guess(sent), cree_word_ratio(sent)
-            # Nineteenth-century texts were printed without the long-vowel marks
-            # the modern language detector expects, so a good historical sentence
-            # can come back as "mixed". It still has to clear a higher Cree-letter
-            # ratio, which keeps genuinely bilingual pages out.
             if guess != "crk" and not (historical and guess == "mixed" and ratio >= 0.9):
                 rejected["english"] += 1
                 continue
@@ -247,7 +192,6 @@ else:
 
     log(f"sentences kept {len(sentences)}  rejected {rejected}")
 
-    # pairs: deduplicate, then split by document
     _PRIORITY = {"edtekla": 0, "figurative": 1, "project": 2, "watkins1865": 3}
 
     pairs_by_cree: dict[str, dict] = {}
@@ -267,33 +211,24 @@ else:
     pairs = list(pairs_by_cree.values())
     log(f"aligned pairs kept {len(pairs)} of {len(PAIRS)}")
 
-    # A near-duplicate check inside the pair set would delete legitimate repeated
-    # short sentences ("tânisi" appears in many lessons), so pairs are deduped on
-    # the exact Cree string only and leakage is handled at the group level below.
-
-
     def group_of(row: dict) -> str:
         src = row["source"].split("/")[0]
         doc = str(row.get("doc_id", ""))
         if src == "figurative":
             return f"{src}|{doc.split('/')[0]}"
         if src == "project":
-            # All project pairs share one bucket; split by stable sentence hash.
             return f"{src}|{int(sha1(norm_key(row.get('cree', row.get('text', ''))))[:8], 16) % 20}"
         return f"{src}|{doc.split('#')[0]}"
-
 
     def assign(group: str) -> str:
         h = int(sha1(group)[:8], 16) % 100
         return "test" if h < 5 else ("dev" if h < 12 else "train")
-
 
     for row in sentences:
         row["split"] = assign(group_of(row))
     for row in pairs:
         row["split"] = assign(group_of(row))
 
-    # leakage guard: nothing in dev/test may be a near-duplicate of train
     train_guard = NearDup(threshold=0.8)
     for row in sentences:
         if row["split"] == "train":
@@ -312,14 +247,7 @@ else:
             leaked += 1
     log(f"moved {leaked} near-duplicates out of dev/test")
 
-    # a tiny dev/test split must still exist
     def ensure_split(rows: list[dict], minimum: int) -> None:
-        """Top up the test split by moving whole groups, never single rows.
-
-        Moving one sentence out of a document breaks the document-disjoint
-        property the split is supposed to have, and a benchmark scored on a
-        sibling of a training sentence is not held out in any meaningful sense.
-        """
         if sum(r["split"] == "test" for r in rows) >= minimum:
             return
         groups: dict[str, list[dict]] = {}
@@ -332,17 +260,12 @@ else:
             if sum(r["split"] == "test" for r in rows) >= minimum:
                 break
 
-
     ensure_split(sentences, 40 if SMOKE else 300)
     ensure_split(pairs, 30 if SMOKE else 200)
 
     lm = {s: [r for r in sentences if r["split"] == s] for s in ("train", "dev", "test")}
     tr = {s: [r for r in pairs if r["split"] == s] for s in ("train", "dev", "test")}
 
-    # Contamination audit: no held-out sentence and no 12-gram from a held-out
-    # sentence may appear in any training split. The near-duplicate pass above
-    # catches edited copies; this catches a verbatim span that survived because
-    # the whole sentence was not similar enough to trip Jaccard.
     def _word_12grams(text: str) -> set[str]:
         words = re.findall(r"[^\W\d_]+", normalize_sro(str(text)).lower())
         if len(words) < 12:
@@ -356,14 +279,6 @@ else:
         _train_12.update(_word_12grams(row["cree"]))
         _train_12.update(_word_12grams(row["english"]))
 
-    # ---- contamination repair -----------------------------------------------
-    # The split is document-disjoint, but two documents can still share a verbatim
-    # span: a quotation, or a catechism reprinted in two collections. A held-out
-    # sentence that reproduces twelve training words is not held out in any useful
-    # sense, so it is moved into train here and the audit below re-checks the
-    # result. The audit stays fatal on purpose: if a span survives this repair,
-    # the repair itself is broken and the run must stop rather than publish a
-    # benchmark scored on contaminated data.
     _repair_moved = 0
     for _pass in range(20):
         _bad: list[dict] = []
@@ -402,23 +317,10 @@ else:
         )
     log("contamination audit: no held-out 12-gram appears in training")
 
-    # The evaluation set for translation is modern Cree only; Watkins 1865 is a
-    # separate historical capability and would distort the modern score.
     tr_test_modern = [r for r in tr["test"] if r["source"] != "watkins1865"]
     if len(tr_test_modern) < 50 and not SMOKE:
         tr_test_modern = tr["test"]
 
-    # ---- duplicate audit ---------------------------------------------------
-    # Deduplication removes repeated rows; it must never remove a unique word.
-    # This audit measures both halves of that promise and writes the evidence:
-    #
-    #   * every word in the accepted text is counted, so "the pipeline uses
-    #     every available word" is a measured set, not a claim;
-    #   * repeated rows are counted at document, sentence and pair level;
-    #   * spelling variants that collapse to one word (capitalisation, curly
-    #     apostrophe, macron or no macron) are grouped -- that is the
-    #     duplicate-word check exact hashing cannot perform;
-    #   * the stage fails if an exact duplicate row is still present.
     _WORD_RE = re.compile(r"[^\W\d_]+(?:['-][^\W\d_]+)*", re.UNICODE)
 
     def _words(text: str) -> list[str]:
@@ -428,7 +330,6 @@ else:
         return _WORD_RE.findall(text.lower())
 
     def _folded(word: str) -> str:
-        """Spelling-insensitive key: case, apostrophes and macrons removed."""
         plain = unicodedata.normalize("NFKD", word.replace("\u2019", "'"))
         plain = "".join(ch for ch in plain if not unicodedata.combining(ch))
         return re.sub(r"[^a-z]", "", plain)
@@ -508,10 +409,6 @@ else:
                      "can be traced to a filter instead of blamed on the sources."),
         },
     }
-    # Only the guarantees the stage actually makes are fatal. Duplicate
-    # documents collapse into duplicate sentences, which the exact/near filters
-    # remove; a document-level repeat is real overlap between sources and is
-    # reported above rather than treated as a bug.
     audit["checks"] = {
         "no_duplicate_sentences": audit["sentences"]["duplicate_rows"] == 0,
         "no_duplicate_pairs": audit["pairs"]["duplicate_rows"] == 0,
@@ -527,14 +424,6 @@ else:
     if _duplicate_failures:
         raise RuntimeError("duplicate audit failed: " + ", ".join(_duplicate_failures))
 
-    # A held-out set is only held out if the same sentence is not also in
-    # training. Sentences, not pairs, are the unit: one Cree sentence can carry
-    # several English glosses, and the language-model split is drawn
-    # independently of the pair split, so the same text reached training through
-    # another row. check_cree_leakage.py found 84 of 110 test rows doing exactly
-    # that, which inflated every chrF number the eval stage printed. Both sides
-    # of every test row are removed from train and dev before anything is
-    # written, so no later stage can re-learn them.
     _heldout: set[str] = set()
     for _row in tr_test_modern:
         _heldout.update(leak_sentences(_row))
@@ -593,7 +482,6 @@ else:
     jdump(PROC / "stats.json", stats)
     print(json.dumps(stats, indent=2, ensure_ascii=False))
 
-    # integrity assertions: the rest of the notebook relies on these
     assert lm["train"] and lm["test"], "empty LM split"
     assert tr["train"] and tr["test"], "empty pair split"
     _train_keys = {norm_key(r["text"]) for r in lm["train"]}
@@ -604,7 +492,6 @@ else:
                for r in lm["test"]), "English in LM test"
     print("\nintegrity checks passed: splits are disjoint and language-checked")
 
-    # composition figure
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))

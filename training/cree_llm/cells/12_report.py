@@ -1,9 +1,3 @@
-# The report card.
-#
-# A model without a data card is a rumour. This writes down what went in, what
-# was excluded and why, how it was trained, what it scores, and what it must not
-# be used for. It is generated from the run's own files, so it cannot drift from
-# the numbers in the notebook.
 report = jload(OUT / "creebench_report.json")
 stats = jload(PROC / "stats.json")
 tok_audit = jload(PROC / "tokenizer_audit.json")
@@ -24,7 +18,6 @@ b, t = report["base"], report["tuned"]
 def pct(x: float) -> str:
     return f"{100 * x:.1f}%"
 
-
 table_rows = [
     ("EN → CRK", "chrF++", b["en_cr"]["chrf++"], t["en_cr"]["chrf++"]),
     ("EN → CRK", "BLEU", b["en_cr"]["bleu"], t["en_cr"]["bleu"]),
@@ -37,8 +30,6 @@ table_rows = [
     ("CRK → EN", "token F1", b["cr_en"]["token_f1"], t["cr_en"]["token_f1"]),
 ]
 
-# The two jobs the old stack handled with a retrieval index and a second model
-# are only comparable if the base model's scores are in the same table.
 for _task, _label, _key in (("Song notes", "token F1", "note_reading"),
                             ("Conversation", "token F1", "project")):
     if _key in b and _key in t:
@@ -46,12 +37,7 @@ for _task, _label, _key in (("Song notes", "token F1", "note_reading"),
 if "abstention" in b and "abstention" in t:
     table_rows.append(("Song notes", "abstention", b["abstention"]["accuracy"], t["abstention"]["accuracy"]))
 
-# Which adapter these numbers belong to. A card that does not say is how a
-# scoring run of the instruction-tuned model gets mistaken for the shipped one.
 _scored = best_adapter()
-# A run with preference tuning off copies the SFT adapter into dpo/ so the export
-# has one folder to read. Naming that folder "dpo" in the card would claim a
-# training stage that never ran, so the card says what the weights are.
 _adapter_label = _scored.name if _scored is not None else "base model"
 if _scored is not None and _scored.name == "dpo" and not CFG.dpo_enabled:
     _adapter_label = "sft (DPO skipped)"
@@ -92,10 +78,6 @@ lines += [
 for task, measure, bv, tv in table_rows:
     lines.append(f"| {task} | {measure} | {bv:.3f} | {tv:.3f} |")
 
-# The claim this release rests on. The bar is the strongest score any piece of
-# the old setup produced on that job -- the general model, the separate Cree
-# model, or the general model reading retrieved notes -- and the verdict is
-# computed, not written by hand.
 _h2h = report.get("head_to_head") or {}
 if _h2h.get("rows"):
     lines += [
@@ -138,8 +120,6 @@ lines += [
     f"- Abstention: **{pct(t['abstention']['accuracy'])}** of unanswerable questions correctly declined",
 ]
 if t["en_cr"].get("script_share") is not None:
-    # A script failure and a translation failure look identical in chrF++; this
-    # is the line that tells them apart.
     _sro = 100 * (1 - t["en_cr"]["script_share"])
     lines.append(
         f"- Script respected (EN → CRK): **{_sro:.1f}%** of letters in SRO when SRO was asked; "
@@ -148,9 +128,6 @@ if t["en_cr"].get("script_share") is not None:
 if "note_reading" in t:
     lines.append(f"- Reading an unseen note section: **token F1 {t['note_reading']['token_f1']:.3f}**")
 
-# The language-model checks measure the failures a translation score cannot
-# see: instability, invented confidence, forgotten English, and the cost of a
-# Cree word. They are reported here so the card is still the whole story.
 _lt = report.get("tests") or {}
 _checks: list[tuple[str, str, str]] = []
 if _lt.get("determinism", {}).get("n"):
@@ -260,7 +237,6 @@ lines += [
 print((OUT / "report_card.md").read_text(encoding="utf-8")[:2800])
 print(f"\nwrote {OUT / 'report_card.md'}")
 
-# the run is only finished when these are true
 assert (OUT / "creebench_report.json").exists()
 assert t["en_cr"]["chrf++"] == t["en_cr"]["chrf++"], "NaN translation score"
 assert t["perplexity"] > 0

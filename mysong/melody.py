@@ -1,24 +1,3 @@
-"""Turn a performance (audio or symbolic notes) into what the harmonizer needs.
-
-Two paths produce the same object:
-
-``Melody.from_notes``
-    Exact symbolic input.  Used for corpus evaluation, for MIDI files and for
-    the unit tests.
-
-``analyze_audio``
-    A sung take.  Pitch is tracked with probabilistic YIN, the recording's
-    tuning is estimated and removed, and every frame contributes a
-    Gaussian-wrapped chroma vector.  Unlike a hard pitch quantizer this keeps
-    the information in a slightly flat or sharp note instead of throwing the
-    note away, which is the same insight MySong's authors used when they
-    skipped the dynamic-programming cleanup of their pitch tracker.
-
-The output is a :class:`Melody`: a uniformly sampled 12-bin chroma matrix plus
-the beat grid.  The harmonizer only ever asks it for the chroma between two
-beat positions, which is a prefix-sum lookup.
-"""
-
 from __future__ import annotations
 
 import math
@@ -32,18 +11,7 @@ from mysong.corpus import NoteEvent
 from mysong.theory import Key, estimate_key, metric_weight, pc_name
 
 
-# #
-# The shared representation
-# #
-
 class Melody:
-    """Metric-weighted chroma on a quarter-note frame grid.
-
-    ``chroma[k]`` covers ``[k * frame_beats, (k + 1) * frame_beats)`` quarter
-    notes.  Rows already include the metrical accent of their position, so the
-    decoder can simply sum rows over a candidate chord span.
-    """
-
     def __init__(
         self,
         chroma: np.ndarray,
@@ -75,10 +43,8 @@ class Melody:
         self._prefix = np.vstack([np.zeros(12), np.cumsum(chroma, axis=0)])
         self._strong_prefix: np.ndarray | None = None
 
-    # -- geometry -------------------------------------------------------- #
     @property
     def prefix(self) -> np.ndarray:
-        """Cumulative chroma, shape ``(frames + 1, 12)``."""
         return self._prefix
 
     def _index(self, beat: float) -> int:
@@ -86,7 +52,6 @@ class Melody:
 
     @property
     def strong_prefix(self) -> np.ndarray:
-        """Cumulative chroma restricted to downbeats (cached)."""
         if self._strong_prefix is None:
             rows = np.zeros_like(self.chroma)
             step = self.frame_beats
@@ -98,7 +63,6 @@ class Melody:
         return self._strong_prefix
 
     def slice_chroma(self, start_beat: float, end_beat: float) -> np.ndarray:
-        """Total chroma between two beat positions (edges snap to frames)."""
         start = max(0, self._index(start_beat))
         end = min(len(self.chroma), self._index(end_beat))
         if end <= start:
@@ -116,14 +80,12 @@ class Melody:
         return total
 
     def active_beats(self) -> float:
-        """Beats that actually contain a voiced pitch."""
         active = float((self.chroma.sum(axis=1) > 1e-9).sum())
         return active * self.frame_beats
 
     def key_guess(self) -> Key:
         return estimate_key(self.global_chroma())
 
-    # -- construction ---------------------------------------------------- #
     @classmethod
     def from_notes(
         cls,
@@ -200,7 +162,6 @@ class Melody:
             source=source,
         )
 
-    # -- display --------------------------------------------------------- #
     def describe(self) -> str:
         total = float(self.global_chroma().sum())
         top = np.argsort(self.global_chroma())[::-1][:4]
@@ -212,9 +173,7 @@ class Melody:
             + (f", tuning {self.tuning_cents:+.1f} cents" if self.tuning_cents else "")
         )
 
-
 def _soft_pitch_classes(midi_pitch: float, sigma_semitones: float) -> list[tuple[int, float]]:
-    """Wrap a Gaussian over the twelve pitch classes."""
     sigma = max(float(sigma_semitones), 1e-3)
     values: list[tuple[int, float]] = []
     total = 0.0
@@ -229,18 +188,12 @@ def _soft_pitch_classes(midi_pitch: float, sigma_semitones: float) -> list[tuple
         return [(int(round(midi_pitch)) % 12, 1.0)]
     return [(pc, weight / total) for pc, weight in values]
 
-
-# #
-# Audio front-end
-# #
-
 @dataclass
 class TempoEstimate:
     bpm: float
-    beat_offset: float      # seconds of the first beat
-    confidence: float       # 0..1, correlation of onsets with the pulse
+    beat_offset: float
+    confidence: float
     source: str = "estimated"
-
 
 @dataclass
 class AudioAnalysis:
@@ -257,22 +210,15 @@ class AudioAnalysis:
     def bpm(self) -> float:
         return self.tempo.bpm
 
-
 def estimate_tempo(
     y: np.ndarray,
     sr: int,
     *,
     start_bpm: float = 120.0,
-    min_bpm: float = 50.0,
+    min_bpm: float = 55.0,
     max_bpm: float = 200.0,
     beat_offset: float | None = None,
 ) -> TempoEstimate:
-    """Tempo and beat phase from the onset envelope.
-
-    A solo vocal has fewer percussive onsets than a full mix, so the estimate
-    is best when the singer records against a click (the assumption MySong
-    makes).  The caller can always supply ``bpm`` explicitly; the app does.
-    """
     import librosa
 
     hop = 256
@@ -281,7 +227,7 @@ def estimate_tempo(
         return TempoEstimate(float(start_bpm), 0.0, 0.0, "fallback")
     try:
         from librosa.feature.rhythm import tempo as tempo_function
-    except ImportError:  # pragma: no cover - older librosa
+    except ImportError:  # pragma: no cover
         tempo_function = librosa.beat.tempo
     tempo_values = tempo_function(
         onset_envelope=onset,
@@ -290,40 +236,128 @@ def estimate_tempo(
         start_bpm=float(start_bpm),
         max_tempo=float(max_bpm),
     )
-    bpm = float(np.atleast_1d(tempo_values)[0])
-    bpm = float(np.clip(bpm, min_bpm, max_bpm))
-    period = 60.0 / bpm
+    base_bpm = float(np.atleast_1d(tempo_values)[0])
+    base_bpm = float(np.clip(base_bpm, min_bpm, max_bpm))
     seconds_per_frame = hop / sr
 
-    if beat_offset is None:
-        # Search the phase that puts the strongest onsets on beats.
-        times = np.arange(len(onset)) * seconds_per_frame
-        best_offset, best_score = 0.0, -1.0
-        for candidate in np.arange(0.0, period, 0.01):
-            positions = np.arange(candidate, times[-1] if len(times) else 0.0, period)
-            indices = np.clip(np.round(positions / seconds_per_frame).astype(int), 0, len(onset) - 1)
-            if indices.size == 0:
+    onset_peaks = np.asarray(
+        librosa.onset.onset_detect(
+            onset_envelope=onset, sr=sr, hop_length=hop, units="time"
+        ),
+        dtype=np.float64,
+    )
+    duration = (len(onset) - 1) * seconds_per_frame
+
+    def _nearest(sorted_values: np.ndarray, queries: np.ndarray) -> np.ndarray:
+        if sorted_values.size == 0 or queries.size == 0:
+            return np.full(queries.shape, np.inf)
+        index = np.searchsorted(sorted_values, queries)
+        index = np.clip(index, 1, sorted_values.size - 1)
+        left = sorted_values[index - 1]
+        right = sorted_values[index]
+        return np.minimum(np.abs(queries - left), np.abs(queries - right))
+
+    def _phase(candidate_bpm: float) -> tuple[float, float]:
+        period = 60.0 / candidate_bpm
+        tolerance = min(0.08, 0.25 * period)
+        offsets = ([float(beat_offset)] if beat_offset is not None
+                   else np.arange(0.0, period, 0.01))
+        best_offset, best_f1 = 0.0, -1.0
+        for offset in offsets:
+            beats = np.arange(offset, duration, period)
+            if beats.size == 0 or onset_peaks.size == 0:
                 continue
-            score = float(onset[indices].mean())
-            if score > best_score:
-                best_offset, best_score = float(candidate), score
+            precision = float((_nearest(onset_peaks, beats) <= tolerance).mean())
+            recall = float((_nearest(beats, onset_peaks) <= tolerance).mean())
+            f1 = 0.0 if precision + recall <= 0 else 2.0 * precision * recall / (precision + recall)
+            if f1 > best_f1:
+                best_offset, best_f1 = float(offset), f1
+        return best_offset, best_f1
+
+    def _mean_phase(candidate_bpm: float) -> tuple[float, float]:
+        period = 60.0 / candidate_bpm
+        offsets = ([float(beat_offset)] if beat_offset is not None
+                   else np.arange(0.0, period, 0.01))
+        best_offset, best_mean = 0.0, -1.0
+        for offset in offsets:
+            beats = np.arange(offset, duration, period)
+            if beats.size == 0:
+                continue
+            indices = np.clip(
+                np.round(beats / seconds_per_frame).astype(int), 0, len(onset) - 1
+            )
+            mean = float(onset[indices].mean())
+            if mean > best_mean:
+                best_offset, best_mean = float(offset), mean
+        return best_offset, best_mean
+
+    priors = [base_bpm]
+    if beat_offset is None and float(start_bpm) / 2.0 >= min_bpm:
+        try:
+            half_values = tempo_function(
+                onset_envelope=onset,
+                sr=sr,
+                hop_length=hop,
+                start_bpm=max(min_bpm, float(start_bpm) / 2.0),
+                max_tempo=float(max_bpm),
+            )
+            priors.append(float(np.atleast_1d(half_values)[0]))
+        except Exception:
+            pass
+    try:
+        _, beat_frames = librosa.beat.beat_track(
+            onset_envelope=onset, sr=sr, hop_length=hop,
+            start_bpm=float(start_bpm), trim=False,
+        )
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=hop)
+        if len(beat_times) >= 4:
+            period, _ = np.polyfit(
+                np.arange(len(beat_times), dtype=np.float64), beat_times, 1
+            )
+            tracked = 60.0 / float(period)
+            if float(min_bpm) <= tracked <= float(max_bpm):
+                priors.append(float(tracked))
+    except Exception:
+        pass
+    candidates: list[float] = []
+    for base in priors:
+        for factor in (0.5, 1.0, 2.0):
+            candidate = float(base * factor)
+            if candidate < min_bpm or candidate > max_bpm:
+                continue
+            if not any(abs(candidate - other) <= 0.002 * other for other in candidates):
+                candidates.append(candidate)
+    if not candidates:
+        candidates = [base_bpm]
+    if beat_offset is not None:
+        candidates = [base_bpm]
+
+    scored = []
+    for candidate in candidates:
+        f1_offset, f1 = _phase(candidate)
+        mean_offset, mean = _mean_phase(candidate)
+        scored.append((candidate, f1_offset, f1, mean_offset, mean))
+
+    if len(scored) > 1:
+        top = max(item[0] for item in scored)
+        slow = [item for item in scored if item[0] <= 0.75 * top]
+        fast = [item for item in scored if item[0] > 0.75 * top]
+        slow_best = max(slow, key=lambda item: item[4]) if slow else None
+        fast_best = max(fast, key=lambda item: item[4]) if fast else None
+        fast_is_exact = fast_best is not None and fast_best[2] >= 0.9
+        if (slow_best is not None and fast_best is not None
+                and not fast_is_exact
+                and slow_best[4] > 1.05 * fast_best[4]):
+            best_bpm, best_offset, best_score = slow_best[0], slow_best[3], slow_best[2]
+        else:
+            best_bpm, best_offset, best_score = max(scored, key=lambda item: item[2])[:3]
     else:
-        best_offset = float(beat_offset)
-        positions = np.arange(best_offset, (len(onset) - 1) * seconds_per_frame, period)
-        indices = np.clip(np.round(positions / seconds_per_frame).astype(int), 0, len(onset) - 1)
-        best_score = float(onset[indices].mean()) if indices.size else 0.0
+        best_bpm, best_offset, best_score = scored[0][0], scored[0][3], scored[0][2]
 
-    confidence = float(np.clip(best_score / (float(onset.mean()) + 1e-9) / 4.0, 0.0, 1.0))
-    return TempoEstimate(bpm, best_offset, confidence)
-
+    confidence = float(np.clip(best_score, 0.0, 1.0))
+    return TempoEstimate(best_bpm, best_offset, confidence)
 
 def estimate_tuning(f0: np.ndarray, voiced_prob: np.ndarray, *, threshold: float = 0.4) -> float:
-    """Global tuning offset in cents.
-
-    Real singers sit slightly above or below equal temperament, and a whole
-    recording usually shares that offset.  Removing it before quantising is
-    what lets a slightly flat take still produce the right chords.
-    """
     valid = np.isfinite(f0) & (f0 > 0) & (voiced_prob >= threshold)
     if valid.sum() < 10:
         return 0.0
@@ -332,17 +366,14 @@ def estimate_tuning(f0: np.ndarray, voiced_prob: np.ndarray, *, threshold: float
     hist, edges = np.histogram(cents, bins=np.arange(-50.0, 50.5, 1.0))
     if hist.sum() == 0:
         return 0.0
-    # Circular smoothing: the distribution is periodic in 100 cents.
     kernel = np.exp(-0.5 * (np.arange(-12, 13) / 3.0) ** 2)
     smooth = np.convolve(np.concatenate([hist, hist, hist]), kernel, mode="same")[len(hist):2 * len(hist)]
     peak = int(np.argmax(smooth))
     offset = float((edges[peak] + edges[peak + 1]) / 2.0)
-    # Refine with the mean of the inliers around the peak.
     near = np.abs(cents - offset) < 25.0
     if near.sum() >= 5:
         offset = float(np.mean(cents[near]))
     return float(np.clip(offset, -50.0, 50.0))
-
 
 def f0_to_notes(
     f0: np.ndarray,
@@ -354,12 +385,6 @@ def f0_to_notes(
     min_duration: float = 0.09,
     gap_tolerance: float = 0.06,
 ) -> list[NoteEvent]:
-    """Segment a pitch track into notes (for MIDI export and display).
-
-    The harmonizer does not need these notes -- it works from chroma -- but a
-    musician does, and the MIDI export is much more useful with the melody in
-    it.
-    """
     if len(f0) == 0:
         return []
     midi = np.full(len(f0), np.nan)
@@ -400,8 +425,6 @@ def f0_to_notes(
             pending_pitch = None
             pending_count = 0
             continue
-        # A new pitch must persist before it interrupts the current note;
-        # this is what removes one-frame octave errors.
         if pending_pitch == int(pitch):
             pending_count += 1
         else:
@@ -417,7 +440,6 @@ def f0_to_notes(
     flush()
     return notes
 
-
 def analyze_audio(
     audio: np.ndarray | str | Path,
     *,
@@ -431,13 +453,6 @@ def analyze_audio(
     tuning: float | None = None,
     backend: str = "pyin",
 ) -> AudioAnalysis:
-    """Analyse a sung take into a :class:`Melody`.
-
-    ``bpm`` and ``beat_offset`` should be supplied when the take was recorded
-    against a click (the app records one); otherwise they are estimated.  The
-    take is band-limited before pitch tracking so a little room rumble or a
-    low accompaniment does not drag the tracker down an octave.
-    """
     import librosa
     from scipy.signal import butter, sosfiltfilt
 
@@ -456,7 +471,6 @@ def analyze_audio(
         y = librosa.resample(y, orig_sr=sr, target_sr=target_sr)
         sr = target_sr
 
-    # Remove DC and rumble; keep the vocal band.
     sos = butter(4, [max(50.0, fmin * 0.7), min(4000.0, sr / 2 - 100)], btype="band", fs=sr, output="sos")
     filtered = sosfiltfilt(sos, y).astype(np.float32)
 
@@ -467,10 +481,6 @@ def analyze_audio(
         bpm = tempo.bpm
         beat_offset = tempo.beat_offset if beat_offset is None else beat_offset
     elif beat_offset is None:
-        # A supplied tempo means the take was recorded against a click that
-        # started with the recording, which is the MySong assumption.  Trying
-        # to estimate the phase from a solo voice is less reliable than that
-        # assumption and can shift the whole band by a beat.
         beat_offset = 0.0
         tempo = TempoEstimate(float(bpm), 0.0, 1.0, "given")
     else:
@@ -523,7 +533,6 @@ def analyze_audio(
         for pc, share in _soft_pitch_classes(midi, 0.6):
             chroma_frames[index, pc] += weight * share
 
-    # Aggregate onto the beat frame grid.
     seconds_per_beat = 60.0 / bpm
     seconds_per_frame = seconds_per_beat * frame_beats
     duration = len(y) / sr
@@ -534,7 +543,6 @@ def analyze_audio(
     for index in np.where(good)[0]:
         out[frame_index[index]] += chroma_frames[index]
 
-    # Metrical accent, applied once so the decoder can just sum frames.
     for index in range(n_out):
         beat_position = index * frame_beats
         out[index] *= metric_weight(beat_position, beats_per_bar)

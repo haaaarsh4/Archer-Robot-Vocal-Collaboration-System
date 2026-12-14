@@ -137,7 +137,6 @@ s.execute(query)
 
 new_cursor.executemany('INSERT INTO work_style VALUES (?, ?, ?)', s.fetchall())
 
-# closing all
 c.close()
 new_connection.commit()
 new_connection.close()

@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""Which writing system is this, and can the pipeline read it?
-
-The chat app handles three scripts: English/Latin, Plains Cree in SRO (Latin with
-long-vowel marks) and Plains Cree in syllabics. Anything else is not a smaller
-version of the same problem. Asked to translate a Chinese or Russian sentence,
-the model does not refuse: it produces a Cree-looking string that has no relation
-to the input, and nothing downstream can tell. The reader cannot either.
-
-So the script is decided before the model is called, from Unicode ranges rather
-than from a list of words. A message whose payload is in a script the app does
-not read is answered with that fact.
-
-Syllabics arrive noisy in practice. People space the characters out (`ᐊ ᑎ ᒼ`),
-paste them with zero-width joiners, or mix syllabics with SRO in one line. The
-normaliser here is what keeps those from looking like foreign text: spacing
-between syllabic characters is removed, and the result is re-tested.
-"""
 
 from __future__ import annotations
 
@@ -31,8 +14,6 @@ __all__ = [
 SYLLABICS = ((0x1400, 0x167F), (0x18B0, 0x18FF))
 SYLLABIC_HYPHEN = 0x1400
 
-# The blocks that matter for this app: a message in one of these is not English
-# and not Cree. Kept as ranges so a new character in the block is covered.
 BLOCKS: tuple[tuple[str, int, int], ...] = (
     ("Han", 0x3400, 0x4DBF), ("Han", 0x4E00, 0x9FFF), ("Han", 0xF900, 0xFAFF),
     ("Hiragana", 0x3040, 0x309F), ("Katakana", 0x30A0, 0x30FF),
@@ -53,13 +34,10 @@ def _is_syllabic(ch: str) -> bool:
     code = ord(ch)
     return any(lo <= code <= hi for lo, hi in SYLLABICS)
 
-
 def strip_invisible(text: str) -> str:
     return _INVISIBLE.sub("", unicodedata.normalize("NFC", str(text)))
 
-
 def scripts_of(text: str) -> set[str]:
-    """The writing systems present in `text`, by Unicode block."""
     text = strip_invisible(text)
     found: set[str] = set()
     for ch in text:
@@ -76,31 +54,13 @@ def scripts_of(text: str) -> set[str]:
                 break
     return found
 
-
 def foreign_scripts(text: str) -> set[str]:
-    """Scripts in `text` that the app cannot read. Latin and syllabics are not."""
     return scripts_of(text) - {"Latn", "Cans"}
-
 
 def is_foreign_script(text: str) -> bool:
     return bool(foreign_scripts(text))
 
-
 def normalise_syllabics(text: str) -> str:
-    """Undo spacing and joiners inside syllabic writing, without merging words.
-
-    Two noisy shapes are recoverable and one is not:
-
-    * invisible characters (ZWSP, ZWJ, BOM) from a copy and paste: removed.
-    * syllabics spaced out character by character while word boundaries are
-      wider than one space (the shape a display produces): the single spaces
-      inside a word are removed and the wider gap becomes one space.
-    * uniform one-space-between-every-syllable: a word boundary and an
-      intra-word space are then the same character, so the boundaries cannot be
-      recovered from the text alone and it is deliberately left untouched. The
-      earlier version joined every space and turned `atim pimipahtâw` into
-      `atimpimipahtâw`, which is worse than the noise.
-    """
     text = unicodedata.normalize("NFC", str(text))
     clean = strip_invisible(text)
     if not any(_is_syllabic(ch) for ch in clean):
@@ -119,16 +79,13 @@ def normalise_syllabics(text: str) -> str:
         out.append(ch)
     return " ".join(" ".join("".join(out).split("\x00")).split())
 
-
 def is_noisy_syllabics(text: str) -> bool:
-    """Syllabics carrying invisible joiners or recoverable wide spacing."""
     raw = unicodedata.normalize("NFC", str(text))
     if strip_invisible(raw) != raw:
         return True
     if not any(_is_syllabic(ch) for ch in raw):
         return False
     return normalise_syllabics(raw) != raw
-
 
 FOREIGN_SCRIPT_REPLY = (
     "I can translate between English and Plains Cree, in SRO or syllabics, but "

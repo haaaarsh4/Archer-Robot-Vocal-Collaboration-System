@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 from loguru import logger
 
-# Cache variable
 _config = None
 _CONFIG_PATH = Path(__file__).parent.parent / "config" / "config.yaml"
 
@@ -23,12 +22,10 @@ def get_config():
     logger.info(f"Config loaded from {target}")
     return _config
 
-
 def reload_config():
     global _config
     _config = None
     return get_config()
-
 
 def get(section, key, default=None):
     cfg = get_config()

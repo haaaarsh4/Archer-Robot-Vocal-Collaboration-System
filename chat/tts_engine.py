@@ -29,9 +29,8 @@ class LocalTTS:
             capture_output=True,
             check=True,
         )
-        pcm = proc.stdout  # raw 16-bit PCM, 22050 Hz mono
+        pcm = proc.stdout
         return _pcm16_to_wav(pcm, sample_rate=22050)
-
 
 def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int) -> bytes:
     import wave

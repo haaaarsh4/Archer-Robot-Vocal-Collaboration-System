@@ -1,23 +1,3 @@
-"""Persistent memory for the assistant, stored on the user's own machine.
-
-The model's weights do not change while the app runs. What changes is what it
-is given: every turn is written to SQLite, every correction is kept beside the
-answer it corrects, and a later question is answered with the relevant facts,
-past answers and corrections placed in front of it. That is real-time learning
-in the only sense a 7B model on a CPU can honestly offer, and it is also the
-data a later training run needs to change the weights themselves.
-
-The database is deliberately small and plain:
-
-* ``turns``      one row per answered message, including the exact prompt
-* ``feedback``   up/down votes and the visitor's correction, if they gave one
-* ``facts``      things the visitor asked the assistant to remember
-* ``turns_fts``  an FTS5 index over the turns, used for recall
-
-Every public method opens its own connection and catches ``sqlite3.Error``:
-memory is an enhancement, and a locked or unwritable database must never be the
-reason a chat fails.
-"""
 from __future__ import annotations
 
 import os
@@ -30,9 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "data" / "chat_memory.sqlite3"
 
-# Function words are not evidence of similarity. Cree particles are short too,
-# so only English function words are dropped, and only for scoring, never from
-# what is stored or from what is put back into a prompt.
 _STOP = {
     "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "could",
     "did", "do", "does", "for", "from", "had", "has", "have", "he", "her",
@@ -96,13 +73,10 @@ END;
 
 @dataclass(frozen=True)
 class MemoryHit:
-    """One piece of remembered context, ready to be put in a prompt."""
-
-    kind: str          # "correction" | "fact" | "turn"
+    kind: str
     text: str
     score: float
     created_at: float = 0.0
-
 
 @dataclass(frozen=True)
 class Turn:
@@ -115,28 +89,17 @@ class Turn:
     answer_language: str
     created_at: float
 
-
 def _terms(text: str) -> list[str]:
     words = re.findall(r"[^\W\d_][^\W_]*", str(text).lower(), flags=re.UNICODE)
     return [w for w in words if len(w) > 1 and w not in _STOP]
 
-
 def _overlap(query: list[str], text: str) -> float:
-    """Share of the query's content words that appear in the text.
-
-    Deliberately lexical: it is explainable, needs no model, works for Cree
-    words that an English embedding model has never seen, and does not cost a
-    second of CPU before every reply.
-    """
     if not query:
         return 0.0
     have = set(_terms(text))
     return sum(1 for word in set(query) if word in have) / len(set(query))
 
-
 class Memory:
-    """The whole store. Construct with a path, or let it use the project's."""
-
     def __init__(self, path: str | Path | None = None,
                  max_turns: int | None = None):
         chosen = path or os.environ.get("ARCHER_MEMORY_DB") or DEFAULT_DB
@@ -145,7 +108,6 @@ class Memory:
             max_turns or os.environ.get("ARCHER_MEMORY_MAX_TURNS") or 50_000
         )
 
-    # ---------------------------------------------------------------- storage
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.path), timeout=5.0)
@@ -158,7 +120,6 @@ class Memory:
     def record_turn(self, session_id: str, user: str, assistant: str,
                     prompt: str = "", task: str = "chat",
                     answer_language: str = "en") -> int:
-        """Store one exchange and return its id, or 0 if it could not be saved."""
         try:
             with self._connect() as conn:
                 cur = conn.execute(
@@ -217,7 +178,6 @@ class Memory:
         except sqlite3.Error:
             return 0
 
-    # ---------------------------------------------------------------- reading
     def last_turn(self, session_id: str = "local") -> Turn | None:
         try:
             with self._connect() as conn:
@@ -243,20 +203,12 @@ class Memory:
             return []
 
     def recall(self, query: str, limit: int = 3) -> list[MemoryHit]:
-        """The most relevant facts, corrections and past exchanges.
-
-        Corrections rank above facts, and facts above ordinary turns, because a
-        correction is the one kind of memory that exists specifically to stop a
-        mistake being repeated.
-        """
         terms = _terms(query)
         if not terms:
             return []
         hits: list[MemoryHit] = []
         try:
             with self._connect() as conn:
-                # Corrections are few and precious: score all of the recent ones
-                # directly instead of hoping FTS ranks a short correction well.
                 rows = conn.execute(
                     "SELECT f.correction, f.created_at, t.user FROM feedback f"
                     " LEFT JOIN turns t ON t.id = f.turn_id"
@@ -315,8 +267,6 @@ class Memory:
         except sqlite3.Error:
             return []
 
-        # One hit per distinct text, best score first. A correction and the turn
-        # it corrects say the same thing, and repeating it crowds the prompt.
         best: dict[str, MemoryHit] = {}
         for hit in hits:
             old = best.get(hit.text)
@@ -369,7 +319,6 @@ class Memory:
                 conn.execute("DELETE FROM facts")
         except sqlite3.Error:
             pass
-
 
 def _turn(row: sqlite3.Row) -> Turn:
     return Turn(

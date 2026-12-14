@@ -1,20 +1,3 @@
-"""A beat-level bidirectional GRU chord tagger.
-
-The per-span logistic classifier in :mod:`mysong.chord_model` sees only the
-candidate chord span.  That is enough to rank a triad, but not to resolve the
-places where a melody is genuinely ambiguous without the phrase around it --
-a passing tone, a cadence, a repeated motive.  A small bidirectional GRU over
-the whole song sees both sides of every beat and makes those decisions with
-context.  On held-out OpenEWLD it raises root accuracy from about 0.57 to 0.64
-with the same decoder.
-
-The model is small (two 128-unit layers, roughly 0.6 MB) and is
-trained from scratch on the corpus.  Training uses a validation split carved
-out of the training songs, never the dev or test split.  Inference needs
-PyTorch; if it is unavailable the package falls back to the numpy classifier,
-so the app still runs on a bare install.
-"""
-
 from __future__ import annotations
 
 import random
@@ -28,7 +11,7 @@ from mysong.corpus import Song
 from mysong.melody import Melody
 from mysong.theory import Key, core_index
 
-try:  # pragma: no cover - exercised by presence/absence in the environment
+try:  # pragma: no cover
     import torch
     from torch import nn
 
@@ -43,7 +26,6 @@ _ModuleBase = nn.Module if TORCH_AVAILABLE else object
 
 
 class BeatTagger(_ModuleBase):  # type: ignore[misc]
-    """Two-layer BiGRU over per-beat melody features."""
 
     def __init__(self, n_in: int = FEATURE_DIM, hidden: int = 128, layers: int = 2,
                  n_out: int = 60, dropout: float = 0.15) -> None:
@@ -55,17 +37,14 @@ class BeatTagger(_ModuleBase):  # type: ignore[misc]
         )
         self.out = nn.Sequential(nn.LayerNorm(hidden * 2), nn.Linear(hidden * 2, n_out))
 
-    def forward(self, x):  # pragma: no cover - thin torch wrapper
+    def forward(self, x):  # pragma: no cover
         hidden, _ = self.gru(self.inp(x))
         return self.out(hidden)
-
 
 def _per_beat(melody: Melody) -> int:
     return max(1, int(round(1.0 / melody.frame_beats)))
 
-
 def tagger_features(melody: Melody, tonic: int = 0, mode: str = "major") -> np.ndarray:
-    """Per-beat features in tonic-relative coordinates, shape ``(beats, 40)``."""
     per = _per_beat(melody)
     beats = int(np.floor(melody.total_beats))
     if beats <= 0:
@@ -97,9 +76,7 @@ def tagger_features(melody: Melody, tonic: int = 0, mode: str = "major") -> np.n
         rows[beat, 39] = 1.0 if total > 0 else 0.0
     return rows
 
-
 def song_sequence(song: Song) -> tuple[np.ndarray, np.ndarray] | None:
-    """Training sequence and per-beat core-state labels for one lead sheet."""
     relative = song.in_tonic_relative()
     melody = Melody.from_notes(relative.notes, beats_per_bar=relative.beats_per_bar)
     beats = int(np.floor(melody.total_beats))
@@ -119,7 +96,6 @@ def song_sequence(song: Song) -> tuple[np.ndarray, np.ndarray] | None:
         return None
     return x[mask], y[mask]
 
-
 def _batches(sequences, batch_size: int, shuffle: bool = True, device=None):
     order = list(range(len(sequences)))
     if shuffle:
@@ -138,7 +114,6 @@ def _batches(sequences, batch_size: int, shuffle: bool = True, device=None):
             xb, yb = xb.to(device), yb.to(device)
         yield xb, yb
 
-
 def _evaluate(model, sequences, device=None) -> tuple[float, float]:
     model.eval()
     root_ok = state_ok = total = 0
@@ -150,7 +125,6 @@ def _evaluate(model, sequences, device=None) -> tuple[float, float]:
             state_ok += int(((predicted == y) & valid).sum())
             total += int(valid.sum())
     return root_ok / max(total, 1), state_ok / max(total, 1)
-
 
 @dataclass
 class TaggerReport:
@@ -164,7 +138,6 @@ class TaggerReport:
     def to_dict(self) -> dict:
         return self.__dict__.copy()
 
-
 def train_tagger(
     songs: Sequence[Song],
     path: str | Path,
@@ -177,7 +150,6 @@ def train_tagger(
     device: str | None = None,
     log=print,
 ) -> TaggerReport:
-    """Train the GRU on lead sheets, early-stopping on a held-out subset."""
     sequences = [item for item in (song_sequence(song) for song in songs) if item is not None]
     return train_tagger_sequences(
         sequences,
@@ -190,7 +162,6 @@ def train_tagger(
         device=device,
         log=log,
     )
-
 
 def train_tagger_sequences(
     sequences: Sequence[tuple[np.ndarray, np.ndarray]],
@@ -206,19 +177,6 @@ def train_tagger_sequences(
     init_path: str | Path | None = None,
     log=print,
 ) -> TaggerReport:
-    """Train from pre-built ``(features, labels)`` sequences.
-
-    This is the memory-bounded entry point for large corpora: callers can
-    stream scores, convert each one with :func:`song_sequence`, and keep only
-    the compact arrays.  ``device`` accepts ``"cuda"`` on a GPU server; the
-    checkpoint is always written as CPU tensors.
-
-    A handful of lead sheets in large archives contain a 20,000-beat repeat or
-    a broken measure.  One such score is enough to make a batch allocate a
-    multi-gigabyte GRU graph, so training skips sequences above
-    ``max_sequence_beats``.  It is one score out of thousands, not a corpus
-    filter that changes the distribution.
-    """
     if not TORCH_AVAILABLE:
         raise RuntimeError("training the chord tagger needs PyTorch")
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -287,22 +245,11 @@ def train_tagger_sequences(
         "layers": 2,
         "report": report.to_dict(),
     }, path)
-    # A numpy checkpoint keeps the weights reviewable and avoids a pickle load
-    # at inference.  The .pt file is still written for people who prefer it.
     Tagger(model, hidden=int(hidden), layers=2).save_npz(path.with_suffix(".npz"))
     report.parameters = int(sum(p.numel() for p in model.parameters()))
     return report
 
-
 class TaggerEnsemble:
-    """Average the log-probabilities of independently trained taggers.
-
-    Two taggers with different initializations make different mistakes.  A
-    simple arithmetic mean of their log-probabilities is a cheap, deterministic
-    ensemble and needs no extra training.  ``MySongModel.load`` builds one when
-    a sibling ``<model>_tagger2.npz`` exists.
-    """
-
     def __init__(self, taggers: Sequence["Tagger"], weights: Sequence[float] | None = None) -> None:
         if not taggers:
             raise ValueError("an ensemble needs at least one tagger")
@@ -328,10 +275,7 @@ class TaggerEnsemble:
             return np.zeros(60, dtype=np.float64)
         return log_probs[first:last].sum(axis=0)
 
-
 class Tagger:
-    """Inference wrapper: per-beat chord log-probabilities for a melody and key."""
-
     def __init__(self, model: "BeatTagger", *, hidden: int = 128, layers: int = 2) -> None:
         self.model = model.eval()
         self.hidden = hidden
@@ -407,5 +351,4 @@ class Tagger:
         return log_probs[first:last].sum(axis=0)
 
     def to_arrays(self) -> dict[str, np.ndarray]:
-        """State dict as numpy arrays, for callers that want one checkpoint."""
         return {name: value.detach().cpu().numpy() for name, value in self.model.state_dict().items()}

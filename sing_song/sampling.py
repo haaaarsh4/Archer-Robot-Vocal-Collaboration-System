@@ -1,17 +1,3 @@
-"""Constrained sampling for the two SingSong stages.
-
-The model has one output vocabulary per stage, but not every token is legal at
-every position.  A semantic position may only emit 0..1023, coarse position
-(q, t) may only emit the 1024 ids belonging to quantizer q, and a fine position
-may only emit its own quantizer's block.  The paper enforces this by truncating
-invalid subsets from the distribution; this module does the same thing with a
-mask before temperature/top-k sampling.
-
-Both generators accept a prompt.  That is how the paper's long-form mode works:
-a 10 s vocal window is conditioned on, while the decoder is primed with the
-preceding 5 s of already-generated instrumental, so successive windows keep the
-same key, tempo and instrumentation instead of restarting.
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -29,9 +15,7 @@ class GenerationConfig:
     top_k: int = 0
     seed: int | None = None
 
-
 def _constrain(logits: torch.Tensor, lo: int, hi: int) -> torch.Tensor:
-    """Set everything outside ``[lo, hi)`` to -inf, without copying the model."""
     if lo <= 0 and hi >= logits.shape[-1]:
         return logits
     out = logits.clone()
@@ -40,7 +24,6 @@ def _constrain(logits: torch.Tensor, lo: int, hi: int) -> torch.Tensor:
     if hi < out.shape[-1]:
         out[..., hi:] = float("-inf")
     return out
-
 
 def _pick(logits: torch.Tensor, cfg: GenerationConfig, generator: torch.Generator | None) -> torch.Tensor:
     if cfg.temperature <= 0:
@@ -54,14 +37,12 @@ def _pick(logits: torch.Tensor, cfg: GenerationConfig, generator: torch.Generato
     probs = F.softmax(logits, dim=-1)
     return torch.multinomial(probs, num_samples=1, generator=generator).squeeze(-1)
 
-
 def _make_generator(device: torch.device, seed: int | None) -> torch.Generator | None:
     if seed is None:
         return None
     generator = torch.Generator(device=device)
     generator.manual_seed(int(seed))
     return generator
-
 
 @torch.no_grad()
 def generate_stage12(
@@ -73,13 +54,6 @@ def generate_stage12(
     prefix_tokens: torch.Tensor | None = None,
     device: torch.device | None = None,
 ) -> torch.Tensor:
-    """Generate ``layout.target_length`` semantic+coarse tokens.
-
-    ``prefix_tokens`` is a [batch, P] target-token prompt in the same packed
-    layout.  When supplied, the returned sequence is P tokens of prompt followed
-    by ``target_length - P`` generated tokens, exactly the paper's 5 s
-    continuation setup.
-    """
     cfg = config or GenerationConfig()
     device = device or next(model.parameters()).device
     semantic_ids = semantic_ids.to(device)
@@ -101,8 +75,6 @@ def generate_stage12(
     memory = model.encode(semantic_ids)
     generator = _make_generator(device, cfg.seed)
 
-    # Decoder input is [BOS, y_0, ..., y_{P-1}]; the logits after BOS predict y_0,
-    # and the logits after y_{P-1} predict the first token we actually sample.
     current = torch.full((batch,), layout.bos_id, dtype=torch.long, device=device)
     cache = None
     logits, cache = model.decode_step(current, memory, cache)
@@ -124,7 +96,6 @@ def generate_stage12(
         return torch.cat((prefix, new), dim=1)
     return prefix
 
-
 @torch.no_grad()
 def generate_fine(
     model: FineModel,
@@ -135,7 +106,6 @@ def generate_fine(
     prefix_tokens: torch.Tensor | None = None,
     device: torch.device | None = None,
 ) -> torch.Tensor:
-    """Generate the ``layout.fine_length`` fine tokens given a coarse prefix."""
     cfg = config or GenerationConfig()
     device = device or next(model.parameters()).device
     coarse_ids = coarse_ids.to(device)
@@ -156,8 +126,6 @@ def generate_fine(
     cache = model.prefill_prefix(coarse_ids)
     generator = _make_generator(device, cfg.seed)
 
-    # Position P is the first fine target position; BOS occupies it in the
-    # decoder input, and its logits predict fine token 0.
     offset = coarse_ids.shape[1]
     current = torch.full((batch,), layout.bos_id, dtype=torch.long, device=device)
     logits, cache = model.decode_step(current, cache, offset)
@@ -181,7 +149,6 @@ def generate_fine(
         return torch.cat((prefix, new), dim=1)
     return prefix
 
-
 def greedy_stage12(
     model: Stage12Model,
     semantic_ids: torch.Tensor,
@@ -191,7 +158,6 @@ def greedy_stage12(
     return generate_stage12(
         model, semantic_ids, layout, config=GenerationConfig(temperature=0.0), **kwargs
     )
-
 
 def greedy_fine(
     model: FineModel,

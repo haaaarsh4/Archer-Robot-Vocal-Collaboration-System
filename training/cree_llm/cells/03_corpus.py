@@ -1,16 +1,3 @@
-# Corpus acquisition.
-#
-# Every loader returns (documents, pairs) and writes one line to the provenance
-# ledger. Documents are running Cree text; pairs are aligned Cree/English
-# sentences. A loader that fails is recorded as failed and the run continues:
-# a missing source must never be papered over with invented text.
-#
-# Licence rule, enforced here rather than mentioned in a footnote:
-#   * NoDerivatives material is never loaded (it forbids adapted models).
-#   * NonCommercial ShareAlike material is loaded only when
-#     CFG.include_noncommercial is True, and the model is then released under
-#     the same licence in the report card.
-
 import bz2
 import unicodedata
 import urllib.error
@@ -34,15 +21,7 @@ def ledger(name: str, url: str, licence: str, dialect: str, script: str,
         "script": script, "note": note, "allowed": allowed,
     })
 
-
 def _readme_licence(path: Path) -> str:
-    """The nearest README's licence block, or the repository default.
-
-    Only the closest README is consulted. Walking further up would apply the
-    root README's bag-of-words licence (CC BY-NC 4.0) to texts whose own
-    README states CC BY 4.0 or says nothing at all, which would either
-    mislicense permissive text or let restricted text through.
-    """
     for parent in [path.parent, *path.parents]:
         readme = parent / "README.md"
         if readme.exists():
@@ -50,13 +29,8 @@ def _readme_licence(path: Path) -> str:
             m = re.search(r"#\s*Licen[cs]e(.{0,700})", text, re.I | re.S)
             if m:
                 return " ".join(m.group(1).split())[:400]
-            # The repository README is explicit: unless a collection states
-            # otherwise, it is CC BY-NC-SA 4.0. Assuming CC0 here would quietly
-            # relicense community material, so the fallback is the restrictive
-            # one and the run's licence ledger inherits it.
             return "CC BY-NC-SA 4.0 (repository default; no subcollection licence stated)"
     return "CC BY-NC-SA 4.0 (repository default; no subcollection licence stated)"
-
 
 def _blocked_by_licence(licence: str) -> bool:
     low = licence.lower()
@@ -66,13 +40,11 @@ def _blocked_by_licence(licence: str) -> bool:
         return not CFG.include_noncommercial
     return False
 
-
 def _add_doc(text: str, **meta) -> None:
     text = unicodedata.normalize("NFC", str(text)).strip()
     if len(text) < 12:
         return
     DOCS.append({"text": text, **meta})
-
 
 def _add_pair(cree: str, english: str, **meta) -> None:
     cree = unicodedata.normalize("NFC", str(cree)).strip()
@@ -81,8 +53,6 @@ def _add_pair(cree: str, english: str, **meta) -> None:
         return
     PAIRS.append({"cree": cree, "english": english, **meta})
 
-
-# 1. EdTeKLA Cree Corpus
 def load_edtekla() -> None:
     url = "https://codeload.github.com/EdTeKLA/IndigenousLanguages_Corpora/tar.gz/refs/heads/master"
     archive = download(url, RAW / "edtekla.tar.gz")
@@ -106,8 +76,6 @@ def load_edtekla() -> None:
             skipped_lic += 1
             continue
         if "_bow" in path.stem:
-            # Bag-of-words files carry counts, not sentences. They are still
-            # useful as a vocabulary check, never as training text.
             for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
                 parts = line.rsplit(None, 1)
                 if len(parts) == 2 and parts[0].strip() and parts[1].isdigit():
@@ -121,8 +89,6 @@ def load_edtekla() -> None:
         script = "Cans" if path.stem.endswith("_syllabics") else "Latn"
         if script == "Cans":
             text = to_sro(text)
-        # Keep a mixed document: the sentence filter in the next cell removes
-        # its English lines, while its Cree paragraphs are still worth having.
         if cree_word_ratio(text) < 0.25 and lang_guess(text) != "crk":
             continue
         doc_id = str(rel.with_suffix(""))
@@ -130,7 +96,6 @@ def load_edtekla() -> None:
                  doc_id=doc_id, licence=licence, dialect="plains", kind="prose")
         used += 1
 
-        # A Cree file and its English sibling, line-aligned.
         en_path = path.with_name(path.name.replace("_cr.txt", "_en.txt").replace("_syllabics.txt", "_en.txt"))
         if en_path.exists():
             cr_lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -148,8 +113,6 @@ def load_edtekla() -> None:
            f"{used} texts used; {skipped_lic} skipped on licence; {skipped_bow} BoW files used for vocabulary only")
     STATUS["edtekla"] = f"ok: {used} texts"
 
-
-# 2. Plains Cree figurative corpus (Bloomfield 1934 + audits)
 def load_figurative() -> None:
     from datasets import load_dataset
 
@@ -173,8 +136,6 @@ def load_figurative() -> None:
            "CC BY 4.0", "plains", "Latn", f"{n} sentence pairs and sentences")
     STATUS["figurative"] = f"ok: {n} pairs"
 
-
-# 3. Wikipedia in Cree
 def load_wikipedia() -> None:
     from datasets import load_dataset
 
@@ -194,8 +155,6 @@ def load_wikipedia() -> None:
            "CC BY-SA 4.0", "mixed Cree", "Latn", f"{n} articles")
     STATUS["wikipedia"] = f"ok: {n} articles"
 
-
-# 4. FineWeb-2 Cree slices
 def load_fineweb() -> None:
     from datasets import load_dataset
 
@@ -224,14 +183,6 @@ def load_fineweb() -> None:
            "ODC-BY 1.0", "plains", "Latn + Cans", f"{n} documents after language filtering")
     STATUS["fineweb2"] = f"ok: {n} docs"
 
-
-# 4a. FinePDFs Cree slices
-#
-# FinePDFs extracts text from Common Crawl PDFs. Its Cree slices are small but
-# they are the densest modern prose available: 430 Latin-script documents and
-# 330 syllabic documents, roughly 1.2 million words, mostly published Cree
-# rather than forum fragments. The text layer is already extracted, so this is
-# clean copy, not OCR.
 def load_finepdfs() -> None:
     from datasets import load_dataset
 
@@ -260,14 +211,6 @@ def load_finepdfs() -> None:
            "ODC-BY 1.0", "plains", "Latn + Cans", f"{n} documents from PDF text layers")
     STATUS["finepdfs"] = f"ok: {n} docs"
 
-
-# 4b. FineTranslations Cree documents
-#
-# FineTranslations pairs each FineWeb-2 document with an English translation.
-# The Cree side is human web text; the English side is machine translation, so
-# every pair is tagged `origin=mined` and `translation=machine` and the
-# benchmark reports human-origin and mined results separately. Chunk alignment
-# is used, never a whole article, because a 40-line page is not one sentence.
 def load_finetranslations() -> None:
     from datasets import load_dataset
 
@@ -288,10 +231,6 @@ def load_finetranslations() -> None:
             if cree_word_ratio(cree) < 0.30:
                 continue
             doc_id = str(row.get("id", f"{config}-{n_docs}"))
-            # The Cree document itself is already loaded by `load_fineweb`;
-            # adding it again here would double-count the same text in the
-            # ledger and make the corpus look larger than it is. Only the
-            # aligned chunks are new.
             n_docs += 1
             chunks_cr = row.get("og_chunks") or []
             chunks_en = row.get("translated_chunks") or []
@@ -312,8 +251,6 @@ def load_finetranslations() -> None:
            f"{n_docs} documents, {n_pairs} aligned chunks")
     STATUS["finetranslations"] = f"ok: {n_pairs} aligned chunks from {n_docs} documents"
 
-
-# 4c. GlotCC Cree slices
 def load_glotcc() -> None:
     from datasets import load_dataset
 
@@ -340,8 +277,6 @@ def load_glotcc() -> None:
            "ODC-BY 1.0", "plains", "Latn + Cans", f"{n} documents")
     STATUS["glotcc"] = f"ok: {n} docs"
 
-
-# 4d. Tatoeba Cree sentences
 def load_tatoeba() -> None:
     url = "https://downloads.tatoeba.org/exports/per_language/crk/crk_sentences.tsv.bz2"
     path = download(url, RAW / "tatoeba_crk.tsv.bz2")
@@ -362,8 +297,6 @@ def load_tatoeba() -> None:
            "plains", "Latn + Cans", f"{n} sentences")
     STATUS["tatoeba"] = f"ok: {n} sentences"
 
-
-# 4e. GlotStoryBook Cree rows
 def load_storybook() -> None:
     from datasets import load_dataset
 
@@ -388,14 +321,6 @@ def load_storybook() -> None:
            "CC BY-NC-SA (per row)", "plains", "Latn + Cans", f"{n} story paragraphs")
     STATUS["storybook"] = f"ok: {n} paragraphs"
 
-
-# 4f. Public-domain historical Cree books
-#
-# The modern web has almost no Plains Cree prose: FineWeb-2 carries 192 Cree
-# documents in total, and Cree Wikipedia has 187 articles. The nineteenth
-# century printed far more. These books are public domain, their Cree is real,
-# and they are used for language exposure only, never as modern translation
-# targets; every one carries the `historical` dialect tag.
 _HIST_TRANS = str.maketrans({
     "û": "ô", "Û": "Ô", "ù": "ô", "Ù": "Ô",
     "ā": "â", "ē": "ê", "ī": "î", "ō": "ô",
@@ -410,13 +335,6 @@ _WATKINS_EN_STOP = {
 
 
 def _clean_watkins_form(form: str) -> str:
-    """One modern-spelling Cree headword, or an empty string.
-
-    Watkins' dictionary is OCR'd and annotated: entries arrive as
-    ``Jspimik. (more) awusim4`` or with 19th-century vowel marks. This keeps
-    only a short, unmixed, normalised form, because a dirty gloss teaches the
-    model a spelling nobody uses.
-    """
     form = unicodedata.normalize("NFC", str(form))
     form = re.sub(r"\([^)]*\)", " ", form)
     form = form.translate(_HIST_TRANS)
@@ -434,7 +352,6 @@ def _clean_watkins_form(form: str) -> str:
         return ""
     return form
 
-
 def _clean_watkins_english(gloss: str) -> str:
     gloss = re.sub(r"\([^)]*\)", " ", str(gloss))
     gloss = re.sub(r"[^A-Za-z'\- ]+", " ", gloss)
@@ -443,9 +360,6 @@ def _clean_watkins_english(gloss: str) -> str:
         return ""
     return gloss
 
-
-# Books known to be worth the download even if the archive search ranks them
-# low. The rest of the list is discovered, not hand-picked.
 _ARCHIVE_SEED = {
     "P005757": "Plains Cree texts (Bloomfield, 1934)",
     "P005409": "Sacred stories of the Sweet Grass Cree (Bloomfield, 1930)",
@@ -467,15 +381,10 @@ _ARCHIVE_SEED = {
     "rosettaproject_crk_book-1": "Plains Cree Texts, Bloomfield 1934 (book scan)",
     "P000209": "Cree syllabic hymn book, 1841",
 }
-# Moosonee, James Bay and East Cree material is a different dialect. It is
-# excluded rather than blended, because a y-dialect model that quietly learns
-# n-dialect morphology is worse than one that says which data it used.
 _ARCHIVE_BLOCK = (
     "moosonee", "moose cree", "rupert's land", "rupert ", "james bay",
     "east main", "eastmain", "albany", "chisasibi", "mistissini", "waskaganish",
     "wemindji", "nemaska", "ouje", "whapmagoostui", "fort george", "east cree",
-    # French-language devotional books and English grammars are about Cree
-    # rather than in it; their OCR is mostly the surrounding language.
     "français", "francais", "langue crise", "prières", "prieres", "cantiques",
     "catéchisme", "catechisme", "dictionnaire", "grammaire", "grammar of the cree",
 )
@@ -491,14 +400,7 @@ def _english_share(text: str) -> float:
     words = re.findall(r"[a-z']+", text.lower())
     return sum(w in _ARCHIVE_EN for w in words) / max(1, len(words))
 
-
 def _lex_hit(text: str) -> float:
-    """Fraction of words the GiellaLT lexicon recognises.
-
-    This is the check that catches syllabic OCR: a scan of a syllabic book
-    produces page after page of Latin letters that no Cree word list contains.
-    English pages fail it too, for the same reason.
-    """
     words = [w for w in re.findall(r"[a-zâêîô'-]+", normalize_sro(text)) if len(w) > 1]
     if not words:
         return 0.0
@@ -508,7 +410,6 @@ def _lex_hit(text: str) -> float:
         if any(p in LEXICON for p in parts):
             hits += 1
     return hits / len(words)
-
 
 def _archive_candidates() -> list[tuple[str, str, int]]:
     params = {
@@ -538,7 +439,6 @@ def _archive_candidates() -> list[tuple[str, str, int]]:
     ordered = sorted(found.items(), key=lambda kv: (kv[0] not in _ARCHIVE_SEED, -kv[1][2]))
     return [(ident, title, downloads) for ident, (title, _d, downloads) in ordered]
 
-
 def load_archive() -> None:
     try:
         candidates = _archive_candidates()
@@ -547,9 +447,6 @@ def load_archive() -> None:
         candidates = [(ident, title, 0) for ident, title in _ARCHIVE_SEED.items()]
     log(f"archive: {len(candidates)} candidate books after dialect filter")
     n = rejected = attempts = 0
-    # Use the whole public-domain shelf, not an arbitrary first sixty-five. The
-    # per-book OCR and language filters still reject bad scans; this only changes
-    # how many real books are examined.
     budget = 6 if SMOKE else 250
     max_attempts = 12 if SMOKE else 450
     for ident, label, _downloads in candidates:
@@ -570,10 +467,6 @@ def load_archive() -> None:
             if len(text.split()) < 1500:
                 rejected += 1
                 continue
-            # Bilingual books (Bloomfield faces Cree with English) and books
-            # with a long English introduction cannot pass a whole-book test.
-            # Judge each 700-word window instead, then let the sentence filter
-            # in the next cell remove the English half of a mixed window.
             words = text.split()
             keep: list[tuple[int, str]] = []
             for i in range(0, len(words), 700):
@@ -585,8 +478,6 @@ def load_archive() -> None:
                 if _lex_hit(chunk) < 0.2:
                     continue
                 keep.append((i // 700, chunk))
-            # A book that yields one plausible window is usually a bad scan
-            # with a stray Cree quotation. Require at least three.
             if len(keep) >= 3:
                 for index, chunk in keep:
                     _add_doc(chunk, lang="crk", script="Latn", source=f"archive/{ident}",
@@ -605,15 +496,6 @@ def load_archive() -> None:
            f"{n} books used, {rejected} rejected (syllabic OCR, English, or too short)")
     STATUS["archive"] = f"ok: {n} books, {rejected} rejected"
 
-
-# 4g. Little Cree Books (Plains Cree only)
-#
-# This is the open-licensed Little Cree Books collection: four Plains Cree
-# stories in SRO and syllabics, each with an English sibling. It is small, but
-# it is real community text under CC BY-NC-SA, and it is exactly the kind of
-# material the model should see. Swampy Cree stories 0005 and 0006 are excluded
-# by their own metadata; mixing an n-dialect into a y-dialect model is not a
-# size win.
 def load_lcb() -> None:
     licence = "CC BY-NC-SA 3.0 (Little Cree Books)"
     if _blocked_by_licence(licence):
@@ -646,10 +528,6 @@ def load_lcb() -> None:
 
     n_docs = n_pairs = 0
     for path in sorted(base.glob("*/[0-9]*_sro.md")):
-        # The README files do not always spell out the ISO code. Stories 0005
-        # and 0006 are Swampy Cree; every other story in this repository is
-        # Plains Cree SRO. Exclude by the explicit Swampy folder names rather
-        # than silently dropping a Plains story whose README omits a language.
         if path.parent.name in {"0005_grandmother-fox", "0006_little-fox"}:
             continue
         story = path.parent.name
@@ -669,15 +547,12 @@ def load_lcb() -> None:
            f"{n_docs} SRO paragraphs, {n_pairs} English pairs; Swampy Cree excluded")
     STATUS["lcb"] = f"ok: {n_docs} paragraphs, {n_pairs} pairs"
 
-
-# 4h. Plains Cree phrase recordings
 def load_plainscree() -> None:
     from datasets import load_dataset
 
     n = 0
     try:
         ds = load_dataset("verayang/plainscree", split="train", streaming=True)
-        # The audio column needs torchcodec; the transcriptions do not.
         ds = ds.select_columns(["audio_id", "cree_transcription", "english_transcription"])
     except Exception as exc:
         STATUS["plainscree"] = f"unavailable: {exc}"
@@ -696,22 +571,13 @@ def load_plainscree() -> None:
            f"{n} short phrases")
     STATUS["plainscree"] = f"ok: {n} phrases"
 
-
-# 5. This project's own data and notes
 def load_project() -> None:
-    # 5a. The aligned sentences already curated in the repository. The file also
-    #     contains dictionary frequency rows; those are filtered below.
     url = f"{PROJECT_RAW}/data/processed/parallel_cr_en.jsonl"
     path = download(url, RAW / "project_parallel.jsonl")
     n = 0
     skipped_rows = 0
     for row in read_jsonl(path):
         cree, english = row.get("cree", ""), row.get("english", "")
-        # Most of this file is a dictionary alignment ("a 218" <-> "abiathar
-        # 1"), not sentence pairs. Those rows teach the model to emit stray
-        # numbers and short glosses, and they poison the benchmark because the
-        # test split is drawn from the same pool. A translation pair has no
-        # digits and at least two words on each side.
         if re.search(r"\d", f"{cree} {english}"):
             skipped_rows += 1
             continue
@@ -725,7 +591,6 @@ def load_project() -> None:
     parallel_pairs = n
     STATUS["project_parallel"] = f"ok: {n} pairs ({skipped_rows} numeric/short rows skipped)"
 
-    # 5b. Archer's song notes: the grounding text for the assistant.
     notes = []
     try:
         listing = json.loads(urllib.request.urlopen(
@@ -742,7 +607,6 @@ def load_project() -> None:
                  doc_id=note["name"], licence="project-owned", dialect="plains", kind="song-notes")
     STATUS["song_notes"] = f"ok: {len(notes)} notes"
 
-    # 5c. Watkins 1865 dictionary entries, kept under their own dialect tag.
     watkins_pairs = 0
     try:
         wpath = download(f"{PROJECT_RAW}/data/processed/watkins_entries.jsonl", RAW / "watkins.jsonl")
@@ -766,10 +630,6 @@ def load_project() -> None:
     except Exception as exc:
         STATUS["watkins"] = f"unavailable: {exc}"
 
-    # The completeness gate asks for one status per loader, but this loader
-    # reports its three parts under their own keys. Without a summary under
-    # "project" the source reads as "not run" even when every part succeeded,
-    # and the gate stops a corpus that is actually complete.
     _total = parallel_pairs + len(notes) + watkins_pairs
     STATUS["project"] = (f"ok: {_total} rows ({parallel_pairs} parallel pairs, "
                          f"{len(notes)} song notes, {watkins_pairs} Watkins pairs)")
@@ -777,8 +637,6 @@ def load_project() -> None:
     ledger("Archer project data + song notes", f"https://github.com/{PROJECT_REPO}",
            "project-owned", "plains", "Latn", f"{len(notes)} song notes, parallel pairs, Watkins 1865")
 
-
-# 6. GiellaLT lexicon (validity only, not running text)
 def load_giellalt() -> None:
     url = "https://codeload.github.com/giellalt/lang-crk/tar.gz/refs/heads/main"
     archive = download(url, RAW / "lang-crk.tar.gz")
@@ -820,19 +678,6 @@ def load_giellalt() -> None:
            "plains", "Latn", f"{len(LEXICON)} word forms; {n} public text files")
     STATUS["giellalt"] = f"ok: {len(LEXICON)} forms"
 
-
-# 6b. Analysed word forms from the two canonical Plains Cree text corpora
-#
-# lang-crk ships the word-form inventories behind its morphology tests:
-# every type in the Ahenakew-Wolfart corpus and in Bloomfield's 1934 texts,
-# with its frequency and the analysis the finite-state model gives it. The
-# spelling is the corpus's own and the analysis is the check on it, which is
-# exactly what a lexicon of headwords cannot provide: real inflections, in
-# their real proportions. It is the difference between knowing `atim` and
-# knowing the twelve forms of it a speaker actually writes.
-#
-# These are word lists, not running text, so they feed the lexicon and the
-# benchmark's attestation test and never the training sentences.
 def load_giellalt_forms() -> None:
     base = RAW / "lang-crk" / "lang-crk-main"
     sources = {
@@ -856,8 +701,6 @@ def load_giellalt_forms() -> None:
             if len(bits) != 2 or not bits[0].isdigit():
                 rejected += 1
                 continue
-            # A form the analyser itself marks as a misspelling is not evidence
-            # that anyone writes it that way.
             if "Err/Orth" in analysis or not _POS.search(analysis):
                 rejected += 1
                 continue
@@ -872,8 +715,6 @@ def load_giellalt_forms() -> None:
             keep += 1
         STATUS[f"giellalt-forms:{name}"] = f"ok: {keep} analysed word forms"
 
-    # The spell-checker's own corpus: running text collected for the checker,
-    # which carries forms the two book corpora do not.
     spell = base / "tools" / "spellcheckers" / "weights" / "spellercorpus.raw.txt"
     if spell.exists():
         counts: dict[str, int] = {}
@@ -896,8 +737,6 @@ def load_giellalt_forms() -> None:
            f"{added} forms the lexicon did not already have; {rejected} rows rejected")
     STATUS["giellalt-forms"] = f"ok: {added} new forms, {rejected} rejected"
 
-
-# 7. Anything the user drops in
 def load_uploads() -> None:
     dirs = [Path(os.environ.get("CREE_UPLOAD_DIR", ROOT / "uploads"))]
     if IN_COLAB:
@@ -921,12 +760,6 @@ def load_uploads() -> None:
                "unspecified", "Latn + Cans", f"{n} paragraphs")
         STATUS["uploads"] = f"ok: {n} paragraphs"
 
-
-# run every loader independently
-# On Drive this whole section is skipped once it has produced files. It is the
-# slowest part of the notebook (network, archive index, PDF extraction) and none
-# of it changes between sessions, so repeating it after a disconnect only burns
-# the time the checkpointing is meant to save.
 _CORPUS_KEY = fingerprint(corpus="v4-analysed-forms", noncommercial=CFG.include_noncommercial,
                          min_tokens=CFG.min_corpus_tokens)
 _READY = (RAW / "docs.jsonl", RAW / "pairs.jsonl", RAW / "lexicon.json")
@@ -952,8 +785,6 @@ else:
         ("storybook", load_storybook),
         ("lcb", load_lcb),
         ("plainscree", load_plainscree),
-        # GiellaLT runs before the archive because its lexicon is what separates a
-        # real 19th-century Cree page from a syllabic scan OCR turned into noise.
         ("giellalt", load_giellalt),
         ("giellalt-forms", load_giellalt_forms),
         ("archive", load_archive),
@@ -967,11 +798,6 @@ else:
             STATUS[name] = f"failed: {type(exc).__name__}: {exc}"
             log(f"{name}: FAILED: {exc}")
 
-    # A partial corpus must not be trained on quietly. Every source in the table
-    # is expected to contribute, and a download that failed, returned nothing, or
-    # produced zero documents is a corpus that looks finished and is not: the
-    # model then learns less Cree than the report claims. The run stops here
-    # unless the caller has explicitly accepted a partial corpus.
     _expected = {
         "edtekla", "figurative", "project", "wikipedia", "fineweb2", "finepdfs",
         "finetranslations", "glotcc", "tatoeba", "storybook", "lcb", "plainscree",
@@ -982,7 +808,6 @@ else:
         note = str(STATUS.get(name, ""))
         if not note.startswith("ok"):
             return False
-        # "ok: 0 docs" is a source that ran and contributed nothing.
         return not re.search(r":\s*0\s", note)
 
     _missing = sorted(n for n in _expected if not _contributed(n))
@@ -996,12 +821,6 @@ else:
         )
     log(f"corpus complete: {len(_expected) - len(_missing)}/{len(_expected)} sources contributed")
 
-    # Source completeness is not corpus size. A run can download every
-    # collection, clean it, and still have only a small slice of the language.
-    # The 14B profiles warn loudly when that happens. Training continues and
-    # uses every token, because the user explicitly wants the model trained on
-    # all available, verified data. The warning is also written to the run so a
-    # report can never call a small corpus complete.
     _est_tokens = int((sum(len(d["text"].split()) for d in DOCS)
                        + sum(len(p["cree"].split()) + len(p["english"].split()) for p in PAIRS))
                       * 1.4)
@@ -1027,7 +846,6 @@ else:
     jdump(RAW / "ledger.json", LEDGER)
     jdump(RAW / "source_status.json", STATUS)
     mark_stage("corpus", _CORPUS_KEY, documents=len(DOCS), pairs=len(PAIRS))
-
 
 import pandas as pd
 

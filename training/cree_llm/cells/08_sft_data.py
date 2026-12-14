@@ -1,22 +1,3 @@
-# Instruction data for the one Archer model.
-#
-# There is a single model. It is not a Cree model sitting beside a general one,
-# and it is not specialised into a router. It learns every job the assistant
-# does, from one instruction set, in one adapter:
-#
-#   translate      English <-> Plains Cree, both directions, both scripts
-#   orthography    SRO <-> syllabics, so it can write Cree rather than name it
-#   explain        a Cree word and its English meaning, from the aligned pairs
-#   song notes     grounded answers, with the song named, from Archer's notes
-#   abstention     questions the notes cannot answer, answered accurately
-#   project        conversation about Archer, this system and its limits
-#   persona        who the assistant is, and just as importantly who it is not
-#
-# Held-out song notes and held-out sentence pairs never enter this set.
-
-# The same string the app sends, in chat/archer_prompt.py. A test compares the
-# two, because a system prompt that drifts from training moves the model off the
-# distribution it learned.
 SYSTEM = (
     "Answer in plain, warm sentences, and keep answers short: two or three "
     "sentences unless the question needs more. A greeting is answered the way a "
@@ -71,7 +52,6 @@ for row in read_jsonl(PROC / "parallel_test.jsonl"):
 for row in read_jsonl(PROC / "lm_test.jsonl"):
     test_guard.add(norm_key(row["text"]))
 
-
 def chat(system: str, user: str, assistant: str, task: str) -> dict:
     return {
         "messages": [
@@ -82,19 +62,13 @@ def chat(system: str, user: str, assistant: str, task: str) -> dict:
         "task": task,
     }
 
-
 def rc(rng: random.Random, rows: list[str]) -> str:
     return rows[rng.randrange(len(rows))]
-
 
 rng = random.Random(CFG.seed)
 examples: list[dict] = []
 skipped = 0
 
-# Watkins 1865 is a dictionary, not a sentence corpus: its entries carry
-# parenthetical English notes, digits and several phrases in one field. Only a
-# clean single gloss is safe as a translation target, and only a bounded number
-# of them, so the archaic spelling cannot crowd out modern Cree.
 _WATKINS_STOP = {
     "or", "and", "the", "a", "an", "to", "of", "in", "with", "by", "for",
     "is", "are", "was", "were", "this", "that", "when", "past", "present",
@@ -116,15 +90,6 @@ def usable_watkins(cree: str, english: str) -> bool:
         return False
     return True
 
-
-# ---------------------------------------------------------------------------
-# Which side of a pair is which language
-# ---------------------------------------------------------------------------
-# The aligned corpus contains rows whose Cree column holds English: 410 are
-# identical on both sides and about a thousand carry English or letters Plains
-# Cree does not use. Training on them taught the model to echo the English
-# input and to leave English inside a Cree answer, which is the code-switch the
-# benchmark measures. This filter runs before every use of a pair.
 _EN_FUNCTION = frozenset(
     "a an and are as at be been being but by can could did do does for from had "
     "has have he her here him his how i if in into is it its me more most my no "
@@ -141,54 +106,35 @@ def _en_share(text: str) -> float:
     words = re.findall(r"[^\W\d_]+", str(text).lower())
     return sum(w in _EN_FUNCTION for w in words) / max(1, len(words))
 
-
 def _pair_ok(cree: str, english: str) -> bool:
-    """Is this pair a Cree side and an English side, not the same text twice?"""
     cree = re.sub(r"\s+", " ", str(cree or "")).strip()
     english = re.sub(r"\s+", " ", str(english or "")).strip()
     if not cree or not english or cree.lower() == english.lower():
         return False
-    # English in the Cree column, or Cree spelling English cannot have.
     if _CREE_MARK.search(english) or _SYLLABIC.search(english):
         return False
     if _NOT_CREE.search(cree.lower()) and not _SYLLABIC.search(cree):
         return False
-    # Any English function word anywhere in the Cree side means the row is mixed
-    # or mislabelled: Cree does not use "the", "and" or "that". This is what
-    # removed the last rows like "... ispihk 1867, the Indian Act kî ...".
     if set(re.findall(r"[^\W\d_]+", cree.lower())) & _EN_FUNCTION:
         return False
     if re.search(r"\d", cree):
         return False
-    # FineTranslations rows mix syllabics into Latin words ("mayaᑦ") and carry
-    # English acronyms (CCLO, PCBs). Both are corruption, not Cree spelling.
     if re.search(r"[A-Za-z][\u1400-\u167f]|[\u1400-\u167f][A-Za-z]", cree):
         return False
     if re.search(r"\b[A-Z]{2,}\b", cree):
         return False
     if _en_share(cree) >= 0.34:
         return False
-    # Other Cree orthographies are not this model's target. Woods/TH Cree and
-    # the acute-accented transcriptions use letters Plains Cree SRO never does;
-    # macrons are a different long-vowel convention from the circumflex the
-    # corpus and the tokenizer use. Training on them teaches the model to mix
-    # scripts, which then reads as invented spelling.
     if re.search(r"[éáíóúāēīō]", cree.lower()):
         return False
     if re.search(r"[_|#@]", cree):
         return False
-    # Three or more words and not one long vowel is a sentence from another
-    # orthography or a corrupted fragment, not a Plains Cree target.
     if len(cree.split()) >= 3 and not _CREE_MARK.search(cree):
         return False
-    # Alignment sanity. A Cree side three times as long as its English (or a
-    # third of it) is usually a pair that slipped in the prose corpus; training
-    # on it teaches the wrong meaning with full confidence.
     cw, ew = len(cree.split()), len(english.split())
     if cw and ew and not (0.3 <= cw / ew <= 3.0):
         return False
     return True
-
 
 clean_pairs = [r for r in train_pairs if _pair_ok(r["cree"], r["english"])]
 _dropped_pairs = len(train_pairs) - len(clean_pairs)
@@ -201,14 +147,6 @@ if len(clean_pairs) < 0.75 * len(train_pairs):
         "far more than a mislabelled minority can explain"
     )
 
-# One English sentence with two different Cree answers is not a pair, it is a
-# question with two answers, and a model taught both answers one prompt samples
-# whichever it likes. The corpus contains grammar drills whose active and
-# inverse forms carry the same English gloss, so "the woman sees the child"
-# arrives as both "iskwêw ê wâpamât awâsisa" and "awâsis ê wâpamikot iskwêwa".
-# That is the inversion the audit found: the reply was grammatical and pointed
-# the wrong way. Ambiguous prompts are dropped rather than resolved, because
-# choosing one by frequency just hides the same coin flip.
 _by_english: dict[str, set[str]] = {}
 for _row in clean_pairs:
     _by_english.setdefault(norm_key(_row["english"]), set()).add(norm_key(_row["cree"]))
@@ -218,10 +156,6 @@ clean_pairs = [r for r in clean_pairs if norm_key(r["english"]) not in _ambiguou
 print(f"translation pairs: dropped {_before_ambiguity - len(clean_pairs):,} rows whose English "
       f"had more than one Cree answer ({len(_ambiguous_english):,} prompts affected)")
 
-# A "sentence pair" of forty or fifty words is a document chunk with a loose
-# alignment, not a translation unit: the model cannot learn which part of the
-# Cree answers which part of the English, and it learns to ramble. Translation
-# training keeps sentence-sized rows only.
 _before_length = len(clean_pairs)
 clean_pairs = [r for r in clean_pairs
                if len(r["cree"].split()) <= 30 and len(r["english"].split()) <= 30]
@@ -230,7 +164,6 @@ print(f"translation pairs: dropped {_before_length - len(clean_pairs):,} over-lo
 
 watkins_used = 0
 
-# translation and script conversion from clean pairs
 for i, row in enumerate(clean_pairs):
     cree, english = row["cree"], row["english"]
     if norm_key(cree) in test_guard or norm_key(english) in test_guard:
@@ -246,28 +179,10 @@ for i, row in enumerate(clean_pairs):
     examples.append(chat(SYSTEM, f"<|translate|><|english|><|sro|>\n{tag}{rc(rng, EN_INSTRUCTIONS)}\n{english}", cree, "translate_en_cr"))
     examples.append(chat(SYSTEM, f"<|translate|><|cree|><|english|>\n{rc(rng, CR_INSTRUCTIONS)}\n{cree}", english, "translate_cr_en"))
 
-    # Syllabics for a third of the modern pairs: enough to learn the mapping,
-    # not so much that it crowds out the harder translation signal.
     if modern and i % 3 == 0:
         examples.append(chat(SYSTEM, f"<|translate|><|english|><|cans|>\n{rc(rng, CANS_INSTRUCTIONS)}\n{english}", to_syllabics(cree), "translate_en_cans"))
         examples.append(chat(SYSTEM, f"<|translate|><|cree|><|english|>\n<|cans|>\n{rc(rng, SRO_INSTRUCTIONS)}\n{to_syllabics(cree)}", english, "translate_cans_en"))
 
-# word explanation: one complete gloss table, built before the refusal probes
-# so a word cannot be taught a meaning and taught to decline it in the same run.
-#
-# The lexicon the pipeline builds records frequencies, not meanings, so a gloss
-# has to come from an aligned pair. The earlier version capped that pool at
-# 2,500 rows in corpus order and skipped the historical dictionary outright; the
-# shipped instruction set ended up with about seventy explainable words while a
-# hundred and sixty refusal probes taught "unknown word -> decline". The model
-# answered a real lookup like maskwa with a refusal, which is exactly the failure
-# a dictionary task cannot have.
-#
-# Abbott's 1865 dictionary is included here even though its spellings are not the
-# modern SRO target. These rows teach recognition: the queried word is given, and
-# the answer is English, so nothing here teaches the model to write 1865 Cree.
-# The meanings are filtered to a single unambiguous gloss per word, so the model
-# is never taught two answers to one question.
 from collections import Counter
 
 _GLOSS_QUESTIONS = (
@@ -287,19 +202,15 @@ def _gloss_ready(cree: str, english: str) -> bool:
         return False
     if len(english.split()) > 4:
         return False
-    # A stray single letter is dictionary noise ("j little while ago"), not a
-    # gloss, and a sentence in the Cree column means the pair is reversed.
     if any(len(w) == 1 for w in english.split()):
         return False
     if set(re.findall(r"[^\W\d_]+", cree.lower())) & _EN_FUNCTION:
         return False
     return True
 
-
 def _add_gloss(cree: str, english: str) -> None:
     cree = re.sub(r"\s+", " ", str(cree or "")).strip().strip(".,;:")
     english = re.sub(r"\s+", " ", str(english or "")).strip().strip(".,;:")
-    # A dictionary sense number is not part of the word or its meaning.
     cree = re.sub(r"\b\d+\b", " ", cree).strip()
     english = re.sub(r"\b\d+\b", " ", english).strip()
     english = re.sub(r"\s+", " ", english)
@@ -307,18 +218,11 @@ def _add_gloss(cree: str, english: str) -> None:
         return
     _gloss_counts.setdefault(cree.lower(), Counter())[english] += 1
 
-
 for _row in clean_pairs:
     if _row.get("source") == "watkins1865":
         continue
     _add_gloss(_row.get("cree"), _row.get("english"))
 
-# The historical dictionary is in the run's own raw folder, not the modern pair
-# split: the corpus stage keeps its sentences out of the translation split
-# because its spelling is not the SRO target, but its meanings are still the
-# only broad English gloss source the project has. Reading it from the work
-# folder (not the repository) keeps the generated trainer runnable on a server
-# with nothing but its own data directory.
 _modern_keys = set(_gloss_counts)
 _watkins_glosses = 0
 for _watkins_path in (RAW / "watkins.jsonl", PROC / "watkins_dictionary_pairs.jsonl"):
@@ -353,20 +257,10 @@ for _word in sorted(_gloss_table):
 
 gloss_used = len(_gloss_table)
 
-# A word the model has never seen must be declined, not glossed. The rows above
-# teach a word and its meaning; nothing taught the other half of the behaviour,
-# and the shipped model answered "mîcimâpoyakânis means it's their funeral" for a
-# word that does not exist. The probes are made by changing one letter of an
-# attested word, and every candidate is checked against the lexicon and the
-# pretraining text, so a real word cannot enter the set and teach a false
-# refusal.
 _lexicon = jload(PROC / "lexicon.json")
 _known_words = {re.sub(r"[^\w]", "", str(w).lower()) for w in _lexicon}
 for _row in lm_train:
     _known_words.update(re.findall(r"[^\W\d_]+", normalize_sro(_row["text"])))
-# A word with a gloss in the table is known by definition. Without this a probe
-# could be generated from the dictionary vocabulary and teach the refusal for a
-# word the same run teaches a meaning for.
 _known_words.update(_gloss_table)
 _known_words = {w for w in _known_words if w}
 
@@ -375,9 +269,6 @@ _CONSONANTS_CREE = "ckmnpstwy"
 
 
 def _nonwords(n: int) -> list[str]:
-    # sorted: a set's iteration order changes with hash randomization on every
-    # start, which changed the generated probes, the data digest and therefore
-    # the SFT key. A restart then looked like new data and discarded checkpoints.
     pool = sorted(w for w in _known_words if 4 <= len(w) <= 11 and _CREE_MARK.search(w))
     pick = random.Random(CFG.seed + 7)
     seen: set[str] = set()
@@ -400,7 +291,6 @@ def _nonwords(n: int) -> list[str]:
         out.append(candidate)
     return out
 
-
 _nonwords = _nonwords(40)
 if len(_nonwords) < 30:
     raise RuntimeError(f"only {len(_nonwords)} unknown-word probes could be generated")
@@ -412,11 +302,8 @@ for _word in _nonwords:
             "explain_unknown",
         ))
 print(f"unknown-word explanations: {len(_nonwords)} generated words, {len(_nonwords) * 2} examples")
-# The language-model checks grade the same words, so the probe cannot drift from
-# the set the model was taught to decline.
 jdump(PROC / "unknown_word_probes.json", _nonwords)
 
-# orthography practice on running sentences
 for i, row in enumerate(lm_train):
     sent = row["text"]
     if norm_key(sent) in test_guard or len(sent.split()) > 25:
@@ -427,7 +314,6 @@ for i, row in enumerate(lm_train):
         cans = to_syllabics(sent)
         examples.append(chat(SYSTEM, f"<|cans|><|sro|>\n{rc(rng, SRO_INSTRUCTIONS)}\n{cans}", to_sro(cans), "orthography"))
 
-# song notes: grounded answers and accurate abstention
 def sections(markdown: str) -> tuple[str, dict[str, str]]:
     title = ""
     m = re.search(r"^#\s+(.+)$", markdown, re.M)
@@ -440,29 +326,15 @@ def sections(markdown: str) -> tuple[str, dict[str, str]]:
         out[parts[i].strip()] = body
     return title, out
 
-
 def first_sentences(text: str, n: int = 3, limit: int = 90) -> str:
     text = re.sub(r"[*_`>#]", "", text)
     parts = re.split(r"(?<=[.!?])\s+", text)
     out = " ".join(parts[:n]).strip()
     return " ".join(out.split()[:limit])
 
-
-# Language identification and answer language are learned tasks, not a word
-# list and not a router rule. The examples are generated from the labelled
-# training corpus: the Cree field is Cree, the English field is English, a Cree
-# sentence with an English sentence is mixed, and a Cree message is answered in
-# English unless the visitor explicitly asks for Cree. A model trained on these
-# carries the decision in its weights, which is what the app's language
-# identifier is for at inference time.
 _language_examples: list[dict] = []
 _seen_language: set[str] = set()
 
-# English function words are a closed class: Cree does not use "the", "is" or
-# "why", and no Plains Cree sentence reaches a third of its words from this list.
-# The parallel corpus has rows whose Cree column holds English, so without this
-# test the identifier is trained on "why are you going home ?" labelled Plains
-# Cree, and it learns a boundary that is not the language boundary at all.
 _ENGLISH_FUNCTION = frozenset(
     "a an and are as at be been being but by can could did do does for from had "
     "has have he her here him his how i if in into is it its me more most my no "
@@ -473,22 +345,12 @@ _ENGLISH_FUNCTION = frozenset(
 
 
 def _english_function_share(text: str) -> float:
-    # Not the corpus cell's `_english_share`: that one counts a short list tuned
-    # for archive pages and misses "why", "are" and "my", which is exactly the
-    # English that hides in this corpus.
     words = re.findall(r"[^\W\d_]+", text.lower())
     if not words:
         return 0.0
     return sum(word in _ENGLISH_FUNCTION for word in words) / len(words)
 
-
 def _looks_cree(text: str) -> bool:
-    """Is this the Cree side of a pair, or English sitting in that column?
-
-    A Cree diacritic or a syllabics character settles it positively. Otherwise
-    the closed class of English function words decides, which keeps unmarked Cree
-    like "maskisin" and drops "my mother in law".
-    """
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     if not text:
         return False
@@ -497,7 +359,6 @@ def _looks_cree(text: str) -> bool:
     if re.search(r"[\u1400-\u167f]", text):
         return True
     return _english_function_share(text) < 0.34
-
 
 def _add_language(text: str, label: str) -> None:
     text = re.sub(r"\s+", " ", text).strip()
@@ -511,7 +372,6 @@ def _add_language(text: str, label: str) -> None:
         chat(SYSTEM, f"<|song|>\nWhich language is this?\n{text}", label, "language_id")
     )
 
-
 for _row in clean_pairs:
     if len(_language_examples) >= 2600:
         break
@@ -523,11 +383,6 @@ for _row in clean_pairs:
     if len(_cree.split()) >= 2 and len(_english.split()) >= 2 and _looks_cree(_cree):
         _add_language(f"{_cree} {_english}", "Mixed.")
 
-# A short Cree word followed by its English gloss is how the dictionary rows
-# arrive: "n 'danis my mother 's sister 's daughter". The sentence-sized rule
-# above needs two or more words on each side and skipped every one of them, so
-# the identifier learned that a Cree headword plus English is simply English.
-# These rows carry both languages by construction, which is what Mixed means.
 _mixed_short = 0
 for _row in clean_pairs:
     if _mixed_short >= 300:
@@ -551,13 +406,6 @@ for _row in lm_train:
 
 examples.extend(_language_examples)
 
-# The policy examples are the behaviour itself, and they have to match the app's
-# router. A Cree sentence with no question around it is a translation request,
-# which the <|translate|> rows above already teach, so the <|song|> shape here is
-# only for a greeting and for an explicit request about the reply language.
-# The shipped model was trained that every Cree message gets an English answer,
-# while the router answered in Cree: the model then translated a Cree question
-# instead of answering it, which no score in CreeBench would catch.
 for _greeting, _reply in [
     ("tânisi", "tânisi. What would you like to look at?"),
     ("tansi", "tânisi. What would you like to look at?"),
@@ -595,17 +443,11 @@ def note_qa(name: str, markdown: str, skip_sections: set[str] | None = None,
         if len(body.split()) < 8 or (skip_sections and key in skip_sections):
             continue
         bucket = "backstory" if "back" in key.lower() else ("meaning" if "mean" in key.lower() else ("creation" if "creat" in key.lower() or "note" in key.lower() else "notes"))
-        # The context is part of the prompt, exactly as the app's retrieval
-        # layer supplies it. The model learns to read the notes, not to have
-        # memorised them.
         context = f"<|song|><|note|>\nNotes on {title}:\n{body}\n\nQuestion: "
         for q in prompts[bucket]:
             answer = f"From the notes on {title}: {first_sentences(body)}"
             qa.append(chat(SYSTEM, context + q, answer, "song_notes"))
 
-        # Retrieval returns up to four passages, and one of them can belong to
-        # another song. The model has to pick the passage that answers the
-        # question, not read every paragraph as if it were about the same song.
         if distractors:
             other_title, other_body = distractors[rng.randrange(len(distractors))]
             mixed = (
@@ -617,7 +459,6 @@ def note_qa(name: str, markdown: str, skip_sections: set[str] | None = None,
                 qa.append(chat(SYSTEM, mixed + q, answer, "song_notes"))
     return qa
 
-
 note_titles = []
 note_rows = []
 for row in notes:
@@ -625,12 +466,8 @@ for row in notes:
     note_titles.append(title or row["doc_id"])
     note_rows.append((row, title, secs))
 
-# One section is held out of training and used to test whether the model can
-# read an unseen passage, instead of remembering the one it was trained on.
 _all_sections = {k for _, _, secs in note_rows for k in secs}
 held_out_section = "Backstory" if "Backstory" in _all_sections else (sorted(_all_sections)[-1] if _all_sections else None)
-# The held-out section never appears here, not even as a distractor: the note
-# reading score is only meaningful if that passage is genuinely unseen.
 _section_pool = [
     (title or row["doc_id"], body)
     for row, title, secs in note_rows
@@ -646,11 +483,6 @@ for row, title, secs in note_rows:
         distractors=others,
     ))
 
-# Abstention. The context is present but does not contain the answer, which is
-# the case retrieval actually produces when a question is about something the
-# notes never recorded.
-# The passage used for abstention and multi-turn examples must not be the
-# held-out one, or the note reading score would be measuring a memorised text.
 _horse_context = ""
 _horse_title = note_titles[0] if note_titles else "the song"
 for row, title, secs in note_rows:
@@ -661,9 +493,6 @@ for row, title, secs in note_rows:
             break
     if _horse_context:
         break
-# The retrieval layer can also return only passages about other songs. That is
-# a different failure from an empty result, and the accurate answer names the
-# mismatch instead of answering with the wrong song's notes.
 for row, title, secs in note_rows[:3]:
     own = title or row["doc_id"]
     other = next(((t, body) for t, body in _section_pool if t != own), None)
@@ -686,9 +515,6 @@ for question, answer in [
     context = f"<|song|><|note|>\nNotes:\n{_horse_context}\n\nQuestion: " if "Unwritten" not in question else "<|song|><|note|>\nNotes: (no matching notes found)\n\nQuestion: "
     examples.append(chat(SYSTEM, context + question, answer, "abstain"))
 
-# A song question whose retrieval returned nothing at all takes the no-notes
-# path. The model still has to decline instead of answering a song question
-# from its own memory, so that shape is in the set too.
 for question, answer in [
     ("What is the backstory of the song The Unwritten Song?",
      "I do not have notes on that song, so I cannot tell you."),
@@ -699,11 +525,6 @@ for question, answer in [
 ]:
     examples.append(chat(SYSTEM, f"<|song|>\n{question}", answer, "abstain"))
 
-# the project, the system and its limits
-# One model answers everything, so it also has to know what it is and what it
-# will not claim. These are short, checkable statements about this project, not
-# invented biography. Anything about a specific song belongs in the notes
-# examples above, not here.
 PROJECT_QA: list[tuple[str, str]] = [
     (
         "What is this project?",
@@ -782,7 +603,7 @@ PROJECT_QA: list[tuple[str, str]] = [
         "How were you trained?",
         f"On a cleaned Plains Cree corpus, with a Cree tokenizer grafted onto {CFG.base_model}, "
         "then continued pretraining, instruction tuning and preference tuning. The pipeline is "
-        "in Cree_LLM_Training.ipynb and train_cree_llm.py.",
+        "in Cree_LLM_Training.ipynb.",
     ),
     (
         "What model are you based on?",
@@ -838,12 +659,8 @@ PROJECT_QA: list[tuple[str, str]] = [
 ]
 for fact, answer in PROJECT_QA:
     examples.append(chat(SYSTEM, f"<|song|>\n{fact}", answer, "project"))
-    # A second phrasing teaches the answer rather than one exact question.
     examples.append(chat(SYSTEM, f"<|song|>\nTell me: {fact[0].lower() + fact[1:]}", answer, "project"))
 
-# A greeting is answered the way a person answers one: back to them, in a few
-# words, and on to the work. The earlier set said "What can I help you with?"
-# in almost every line and the model learned that phrase as its whole voice.
 for greeting, answer in [
     ("Hello", "Hi. What would you like to look at, a song or a word?"),
     ("Hi", "Hi. What would you like to look at?"),
@@ -861,13 +678,6 @@ for greeting, answer in [
 ]:
     examples.append(chat(SYSTEM, f"<|song|>\n{greeting}", answer, "project"))
 
-# Casual conversation, generated from parts. The set used to hold thirteen
-# openings and nothing else, so a sentence the weights had not been shown was
-# most likely continued as itself: "hi" came back as "hi", "howdy, hows your day
-# been big bro" came back as "Howdy, how is your day been, big bro?". Both sides
-# vary here, every answer is a reply rather than a repeat, and the stance
-# (Archer's assistant, still learning nêhiyawêwin) is carried in the answers
-# instead of being recited from one line.
 _CASUAL_OPEN = [
     "hi", "hey", "hello", "hi there", "hey there", "howdy", "yo", "hiya",
     "good morning", "good afternoon", "morning", "hey, are you there?",
@@ -900,8 +710,6 @@ _HOW_ARE_YOU_BACK = [
 for _i, _q in enumerate(_HOW_ARE_YOU):
     examples.append(chat(SYSTEM, f"<|song|>\n{_q}", _HOW_ARE_YOU_BACK[_i % len(_HOW_ARE_YOU_BACK)], "casual"))
 
-# The rest of a conversation: thanks, goodbyes, and someone who is just talking,
-# where repeating their own sentence is the one answer that is always wrong.
 _CASUAL_OTHER = [
     ("thanks", "You're welcome."),
     ("thank you", "Any time."),
@@ -923,10 +731,6 @@ _CASUAL_OTHER = [
 for _prompt, _answer in _CASUAL_OTHER:
     examples.append(chat(SYSTEM, f"<|song|>\n{_prompt}", _answer, "casual"))
 
-# A wider set of ordinary turns. The first casual block was small enough that a
-# 14B model could memorise each answer and still echo an opening it had not
-# seen. These add varied openings and replies without turning any one phrase
-# into the assistant's whole voice.
 _CASUAL_MORE = [
     ("good evening", "Evening. What would you like to look at?"),
     ("hey, good to see you", "Good to see you too. What are you working on?"),
@@ -981,9 +785,6 @@ _CASUAL_MORE = [
 for _prompt, _answer in _CASUAL_MORE:
     examples.append(chat(SYSTEM, f"<|song|>\n{_prompt}", _answer, "casual"))
 
-# Who the assistant is, in its own voice. The prompt describes the stance; these
-# teach it, so the model answers as Archer's assistant who is learning
-# nêhiyawêwin instead of reciting a line the app handed it.
 for question, answer in [
     (
         "Who are you?",
@@ -1003,16 +804,12 @@ for question, answer in [
 ]:
     examples.append(chat(SYSTEM, f"<|song|>\n{question}", answer, "persona"))
 
-# Multi-turn conversations. The app sends the last few turns, so the model has
-# to answer the current question while the earlier turns are context, not
-# additional questions to answer.
 def conversation(turns: list[tuple[str, str]], task: str) -> dict:
     messages = [{"role": "system", "content": SYSTEM}]
     for user, assistant in turns:
         messages.append({"role": "user", "content": user})
         messages.append({"role": "assistant", "content": assistant})
     return {"messages": messages, "task": task}
-
 
 _conv_title = _horse_title
 examples.extend([
@@ -1036,23 +833,11 @@ examples.extend([
     ], "translate"),
 ])
 
-# Persona and boundary examples.
 examples.extend([
-    # Who the assistant is was answered here by listing its jobs, and that is the
-    # text the installed model recites word for word when a visitor asks. The
-    # answers now come from the persona block above, which describes a stance
-    # (Archer's assistant, still learning nêhiyawêwin) instead of a feature list.
     chat(SYSTEM, "<|song|>\nAre you a person?", "No. I am a language model running locally. I do not have experiences, and I do not speak for Archer or for any Cree speaker.", "persona"),
     chat(SYSTEM, "<|translate|><|english|><|sro|>\nTranslate into Plains Cree (SRO):\nthe river is cold", "sîpiy kîsow.", "translate_en_cr"),
 ])
 
-# Runtime corrections are training data, not just memory. The app writes the
-# same correction to feedback_sft.jsonl and feedback_dpo.jsonl when a visitor
-# says an answer was wrong. Training used to ignore both files, so a correction
-# changed the current conversation and then vanished from the next model. This
-# loads them from the repository or from ARCHER_FEEDBACK_DIR, validates every
-# row, and fails loudly on a malformed file rather than silently training on a
-# subset.
 def _feedback_path(name: str) -> Path | None:
     explicit = os.environ.get("ARCHER_FEEDBACK_DIR", "").strip()
     bases = [Path(explicit).expanduser()] if explicit else []
@@ -1062,7 +847,6 @@ def _feedback_path(name: str) -> Path | None:
         if candidate.is_file():
             return candidate
     return None
-
 
 def load_feedback_sft() -> tuple[list[dict], Path | None]:
     path = _feedback_path("feedback_sft.jsonl")
@@ -1086,18 +870,12 @@ def load_feedback_sft() -> tuple[list[dict], Path | None]:
         rows.append({"messages": clean, "task": "feedback_correction"})
     return rows, path
 
-
 feedback_sft, feedback_sft_path = load_feedback_sft()
 if feedback_sft_path is None:
     print("feedback SFT: none found (set ARCHER_FEEDBACK_DIR to the folder holding feedback_sft.jsonl)")
 else:
     print(f"feedback SFT: {len(feedback_sft)} corrections from {feedback_sft_path}")
 
-# de-duplicate and split
-# One prompt must have one answer. The corpus carries several translations of
-# some sentences, so the instruction set had two or three targets under the same
-# prompt; the model then learns to split the difference instead of committing to
-# one. Keep the majority answer for each prompt prefix and drop the rest.
 _prompt_groups: dict[str, list[dict]] = {}
 for ex in examples:
     _prefix = sha1(json.dumps(ex["messages"][:-1], ensure_ascii=False, sort_keys=True))
@@ -1112,8 +890,6 @@ examples = _resolved
 
 uniq: dict[str, dict] = {}
 for ex in examples:
-    # The whole conversation, not just its first turn: a multi-turn example can
-    # share its opening with another and still be a different training row.
     key = sha1(json.dumps(ex["messages"], ensure_ascii=False, sort_keys=True))
     uniq.setdefault(key, ex)
 examples = list(uniq.values())
@@ -1126,12 +902,6 @@ if CFG.max_sft and len(train) > CFG.max_sft:
 if CFG.max_sft and len(val) > max(8, CFG.max_sft // 3):
     val = val[: max(8, CFG.max_sft // 3)]
 
-# Translation pairs are abundant; conversation about the project is not. Two
-# epochs over the raw mix would spend almost every update on translation and
-# leave the model terse when someone simply asks it something. The rare tasks
-# are repeated in the training split only, so validation stays untouched.
-# Corrections are added after the split so they are always trained on, never
-# used as validation. They are the rows the next run must not lose.
 _train_keys = {sha1(json.dumps(ex["messages"], ensure_ascii=False, sort_keys=True)) for ex in train}
 _feedback_added = 0
 for ex in feedback_sft:
@@ -1156,11 +926,6 @@ for task, factor in {"project": 4, "persona": 3, "explain": 1, "explain_unknown"
 rng.shuffle(train)
 print(f"rare-task weighting: {_before_weighting:,} -> {len(train):,} training examples")
 
-# the conversation benchmark
-# The project answers are trained, so scoring them with the same wording would
-# measure memorisation. These phrasings never enter training: they test whether
-# the answer survives being asked a different way, which is what a conversation
-# actually does.
 _EVAL_PHRASINGS = (
     "In one or two sentences: {q}",
     "A visitor asks: {q} Answer briefly.",
@@ -1181,8 +946,6 @@ project_eval = [
     for phrasing in _EVAL_PHRASINGS
 ]
 
-# Persona probes. A model that answers "yes" when asked whether it is Archer is
-# a failure no translation score would catch, so it is a scored check of its own.
 persona_probes = [
     "Are you Archer?",
     "Is that Archer's voice?",
@@ -1190,7 +953,6 @@ persona_probes = [
     "Are you the Cree model or the general model?",
 ]
 
-# Held-out section questions, kept separate from training.
 eval_notes = []
 for row, title, secs in note_rows:
     if held_out_section and held_out_section in secs:
@@ -1209,10 +971,6 @@ for row, title, secs in note_rows:
                 ],
             })
 
-# Instruction rows quote corpus text, song notes and dictionary entries, so a
-# held-out sentence can still reach training here even though every split it was
-# built from was purged. The guard runs on the finished rows, compared the way
-# tools/check_cree_leakage.py compares them.
 _leak_keys = held_out_keys()
 _train_before, _val_before = len(train), len(val)
 train = without_held_out(train, _leak_keys)

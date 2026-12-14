@@ -1,17 +1,3 @@
-"""The two transformers SingSong trains, written from the paper's description.
-
-Stage 1+2 is a T5-style encoder-decoder.  The encoder reads the vocal's
-semantic codes; the decoder emits ``[instrumental semantic; coarse]``.  Stage 3
-is a decoder-only transformer that reads the coarse codes as a prefix and emits
-the eight fine streams.  Both use fixed sinusoidal positional encodings (the
-paper replaces T5's relative bias with these), pre-RMSNorm, gated GEGLU
-feed-forwards, and a tied output embedding.
-
-The implementation exposes an incremental decoding path with a
-per-layer KV cache.  Generating 2250 + 4000 tokens one at a time is the normal
-inference mode; recomputing the whole prefix for every token would make a
-10-second clip cost minutes even on a GPU.
-"""
 from __future__ import annotations
 
 import math
@@ -40,10 +26,7 @@ class RMSNorm(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.weight * x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
 
-
 class SinusoidalPositionalEncoding(nn.Module):
-    """Fixed sin/cos positions, as in the original Transformer and in SingSong."""
-
     def __init__(self, dim: int, max_len: int = 8192):
         super().__init__()
         if dim % 2:
@@ -66,13 +49,10 @@ class SinusoidalPositionalEncoding(nn.Module):
             )
         return x + self.pe[:, offset:offset + length].to(dtype=x.dtype, device=x.device)
 
-
 def _causal_mask(query_len: int, key_len: int, device: torch.device) -> torch.Tensor:
-    """True where a query may attend.  Handles a cached prefix correctly."""
     q_pos = torch.arange(key_len - query_len, key_len, device=device)
     k_pos = torch.arange(key_len, device=device)
     return k_pos.unsqueeze(0) <= q_pos.unsqueeze(1)
-
 
 class Attention(nn.Module):
     def __init__(self, dim: int, heads: int, dropout: float = 0.0, bias: bool = False):
@@ -133,10 +113,7 @@ class Attention(nn.Module):
         cache = (k, v) if use_cache else None
         return out, cache
 
-
 class GEGLU(nn.Module):
-    """T5's gated feed-forward: gelu(W0 x) * W1 x, then W2."""
-
     def __init__(self, dim: int, d_ff: int, dropout: float = 0.1):
         super().__init__()
         self.w0 = nn.Linear(dim, d_ff, bias=False)
@@ -146,7 +123,6 @@ class GEGLU(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.dropout(self.w2(F.gelu(self.w0(x)) * self.w1(x)))
-
 
 class EncoderLayer(nn.Module):
     def __init__(self, dim: int, heads: int, d_ff: int, dropout: float, attn_dropout: float):
@@ -162,10 +138,7 @@ class EncoderLayer(nn.Module):
         x = x + self.ffn(self.norm2(x))
         return x
 
-
 class CausalLayer(nn.Module):
-    """Decoder-only block used by the fine stage (no cross-attention)."""
-
     def __init__(self, dim: int, heads: int, d_ff: int, dropout: float, attn_dropout: float):
         super().__init__()
         self.norm1 = RMSNorm(dim)
@@ -188,7 +161,6 @@ class CausalLayer(nn.Module):
         x = x + self.dropout(s_out)
         x = x + self.ffn(self.norm2(x))
         return x, cache
-
 
 class DecoderLayer(nn.Module):
     def __init__(self, dim: int, heads: int, d_ff: int, dropout: float, attn_dropout: float):
@@ -228,10 +200,7 @@ class DecoderLayer(nn.Module):
             cache = (s_cache[0], s_cache[1], c_cache[0], c_cache[1])  # type: ignore[index]
         return x, cache
 
-
 class Stage12Model(nn.Module):
-    """T5-style encoder-decoder: vocal semantics -> instrumental semantic + coarse."""
-
     def __init__(self, cfg: Stage12Config):
         super().__init__()
         self.cfg = cfg
@@ -275,11 +244,6 @@ class Stage12Model(nn.Module):
         return self.encoder_norm(x)
 
     def forward(self, input_ids: torch.Tensor, target_ids: torch.Tensor) -> torch.Tensor:
-        """Teacher-forced logits for every target position.
-
-        ``target_ids`` are the *targets* (no BOS).  The decoder is shifted right
-        internally, so a target of length T is predicted from [BOS, y_0..y_{T-2}].
-        """
         if target_ids.ndim != 2:
             raise ValueError("target_ids must be [batch, time]")
         memory = self.encode(input_ids)
@@ -309,7 +273,6 @@ class Stage12Model(nn.Module):
         memory: torch.Tensor,
         cache: list | None = None,
     ) -> tuple[torch.Tensor, list]:
-        """One incremental decoding step.  ``token`` is [batch] or [batch, 1]."""
         if token.ndim == 1:
             token = token.unsqueeze(1)
         offset = 0 if cache is None else int(cache[0][0].shape[2])
@@ -325,10 +288,7 @@ class Stage12Model(nn.Module):
         logits = self.lm_head(self.decoder_norm(x))[:, -1, :]
         return logits, new_cache
 
-
 class FineModel(nn.Module):
-    """Decoder-only model: coarse codes (prefix) -> eight fine streams."""
-
     def __init__(self, cfg: FineConfig):
         super().__init__()
         self.cfg = cfg
@@ -353,12 +313,6 @@ class FineModel(nn.Module):
         return FINE_VOCAB_SIZE
 
     def forward(self, coarse_ids: torch.Tensor, fine_ids: torch.Tensor) -> torch.Tensor:
-        """Teacher-forced fine logits for every requested fine position.
-
-        ``coarse_ids`` is the flattened 4-stream prefix, already in the coarse
-        vocabulary (0..4095).  ``fine_ids`` are the shifted-right targets, i.e.
-        [BOS, y_0..y_{T-1}], and the returned logits align with them one-to-one.
-        """
         if coarse_ids.ndim != 2 or fine_ids.ndim != 2:
             raise ValueError("coarse_ids and fine_ids must both be [batch, time]")
         prefix = self.position(self.coarse_embedding(coarse_ids), offset=0)
@@ -380,7 +334,6 @@ class FineModel(nn.Module):
 
     @torch.no_grad()
     def prefill_prefix(self, coarse_ids: torch.Tensor) -> list:
-        """Run the coarse prefix once and return per-layer self-attention caches."""
         x = self.position(self.coarse_embedding(coarse_ids), offset=0)
         caches: list = []
         for layer in self.layers:
@@ -404,18 +357,14 @@ class FineModel(nn.Module):
             new_cache.append(layer_cache)
         return self.lm_head(self.norm(x))[:, -1, :], new_cache
 
-
 def build_stage12(cfg: Stage12Config) -> Stage12Model:
     return Stage12Model(cfg)
-
 
 def build_fine(cfg: FineConfig) -> FineModel:
     return FineModel(cfg)
 
-
 def count_parameters(model: nn.Module) -> int:
     return sum(p.numel() for p in model.parameters())
-
 
 def model_summary(model: nn.Module) -> dict[str, int | str]:
     cfg = model.cfg

@@ -1,18 +1,3 @@
-# Cree SingSong profile.
-#
-# Use after `python tools/fetch_cree_songs.py --download` and separation.
-# The paired stems are at data/cree_singsong/audio/<id>/{vocals,instrumental}.wav;
-# `train_audio` is a singer-disjoint view containing only split=train tracks.
-#
-#   python -m sing_song.cli --config config/cree.yaml prepare-codec \
-#     --out data/cree_singsong/codec_audio
-#   python -m sing_song.cli --config config/cree.yaml train-codec \
-#     --audio data/cree_singsong/codec_audio \
-#     --out checkpoints/cree/soundstream.pt
-#
-# The current paired set is a smoke-test corpus (0.526 h), not a production
-# fine-tune. Read docs/cree-singsong.md before scaling it.
-
 singsong:
   enabled: true
   paths:

@@ -16,7 +16,6 @@ from core.timing_sync      import TimingSync
 
 
 class Pipeline:
-
     def __init__(self):
         logger.info("Initializing Archer-Robot Vocal Collaboration pipeline")
 
@@ -100,7 +99,6 @@ class Pipeline:
 
             self.timing.update_tempo(self.rhythm.current_tempo)
 
-            # Allow singing even if phrase_state lags behind a real detected pitch
             phrase_state = self.rhythm.phrase_state
             if archer_hz is not None and phrase_state in ("silence", "phrase_end"):
                 phrase_state = "singing"
@@ -118,11 +116,10 @@ class Pipeline:
                 self._currently_singing = True
             elif decision.action == "sustain":
                 self._currently_singing = True
-            else:   # rest
+            else:
                 if self._currently_singing:
                     self.timing.flush()
                 self._currently_singing = False
-
 
     @property
     def _elapsed(self) -> float:

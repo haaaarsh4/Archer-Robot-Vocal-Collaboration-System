@@ -11,13 +11,12 @@ ALIGNMENT_TYPES = [
     (2, 1, 0.045),
     (1, 2, 0.045),
 ]
-DELETION_PENALTY = 25.0  # fixed cost for dropping an unmatched line
-S2 = 6.8  # variance parameter, standard value from the original paper
+DELETION_PENALTY = 25.0
+S2 = 6.8
 
 
 def _norm_tail_prob(z: float) -> float:
     return 2 * (1 - 0.5 * (1 + math.erf(abs(z) / math.sqrt(2))))
-
 
 def align_sequences(source: List[str], target: List[str],
                      band: int = None) -> List[Tuple[str, str]]:
@@ -26,7 +25,7 @@ def align_sequences(source: List[str], target: List[str],
     tgt_lens = [len(t) for t in target]
     total_src = sum(src_lens) or 1
     total_tgt = sum(tgt_lens) or 1
-    c = total_tgt / total_src  # expected chars-per-char ratio, this file
+    c = total_tgt / total_src
 
     if band is None:
         band = max(n, m) + 1
@@ -83,7 +82,6 @@ def align_sequences(source: List[str], target: List[str],
         j -= dj
     pairs.reverse()
     return pairs
-
 
 def align_file_pair(cr_path: Path, en_path: Path, band: int = 200) -> List[Tuple[str, str]]:
     cr_lines = [l.strip() for l in open(cr_path, encoding="utf-8") if l.strip()]

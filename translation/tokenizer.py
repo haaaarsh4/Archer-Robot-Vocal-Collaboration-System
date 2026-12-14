@@ -33,7 +33,6 @@ def write_spm_training_text(corpus_path: Path, out_path: Path, use_morfessor: bo
     logger.info(f"Wrote {n * 2} raw lines for SentencePiece training from {n} pairs")
     return n
 
-
 def train_tokenizer(vocab_size: int = VOCAB_SIZE, use_morfessor: bool = False):
     if not CORPUS_PATH.exists():
         raise FileNotFoundError(
@@ -58,7 +57,6 @@ def train_tokenizer(vocab_size: int = VOCAB_SIZE, use_morfessor: bool = False):
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump({"use_morfessor": use_morfessor}, f)
     logger.info(f"Saved tokenizer config -> {config_path} (use_morfessor={use_morfessor})")
-
 
 def _train_with_fallback(vocab_size: int, attempts_left: int = 5):
     try:
@@ -85,7 +83,6 @@ def _train_with_fallback(vocab_size: int, attempts_left: int = 5):
             _train_with_fallback(suggested, attempts_left - 1)
         else:
             raise
-
 
 if __name__ == "__main__":
     import argparse

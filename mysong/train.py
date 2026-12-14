@@ -1,30 +1,3 @@
-"""Estimate the MySong potentials from a lead-sheet corpus.
-
-The trainer is transparent: every potential is a normalised count
-table with an explicit, music-theoretic prior.  Nothing here needs a GPU, and
-the whole model fits in a few hundred kilobytes.
-
-Model
------
-For a chord sequence ``c_1 .. c_T`` in a known key/mode:
-
-``P(c | melody) ∝ P(c_1) P(c_T | c_{T-1}) ... P(c_T) prod_t P(melody_t | c_t)``
-
-with a semi-Markov duration term for how long each chord lasts.  The corpus is
-transposed to the tonic before counting, so the model generalises across all
-twelve keys without sharing statistics across relative major/minor pairs.
-
-Counts are smoothed toward structured priors, not toward a uniform
-distribution:
-
-* transitions toward a factorised prior over circle-of-fifths root motion and
-  quality pairs (so an unseen ``bVII -> I`` still gets a sensible probability);
-* melody observations toward a chord-tone template blended with the corpus
-  pitch-class distribution;
-* durations toward the corpus marginal for the meter, with a separate prior
-  for *where* in the bar changes happen.
-"""
-
 from __future__ import annotations
 
 import json
@@ -87,11 +60,6 @@ class TrainConfig:
     tagger_hidden: int = 128
     notes: list[str] = field(default_factory=list)
 
-
-# #
-# Priors
-# #
-
 def _normalise_rows(counts: np.ndarray, alpha: float = 0.0, prior: np.ndarray | None = None) -> np.ndarray:
     if prior is None:
         prior = np.full_like(counts, 1.0 / max(counts.shape[-1], 1))
@@ -100,17 +68,10 @@ def _normalise_rows(counts: np.ndarray, alpha: float = 0.0, prior: np.ndarray | 
     totals[totals <= 0] = 1.0
     return smoothed / totals
 
-
 def _log(array: np.ndarray, floor: float = 1e-12) -> np.ndarray:
     return np.log(np.maximum(array, floor))
 
-
 def transition_prior(counts: np.ndarray) -> np.ndarray:
-    """Factorised prior over root motion and quality pairs.
-
-    ``counts`` is ``(states, states)`` in tonic-relative core-state order.
-    Returns a row-stochastic ``(states, states)`` matrix.
-    """
     n = counts.shape[0]
     qualities = len(CORE_QUALITIES)
     root_interval = np.zeros((len(CORE_QUALITIES), 12), dtype=np.float64)
@@ -134,9 +95,7 @@ def transition_prior(counts: np.ndarray) -> np.ndarray:
             prior[previous, following] = root_interval[qa, delta + 6] * quality_pair[qa, qb]
     return _normalise_rows(prior, alpha=1e-3)
 
-
 def observation_base() -> np.ndarray:
-    """Chord-tone template for each of the 60 core states."""
     base = np.zeros((60, 12), dtype=np.float64)
     for root in range(12):
         for qindex, quality in enumerate(CORE_QUALITIES):
@@ -149,9 +108,6 @@ def observation_base() -> np.ndarray:
             for index, interval in enumerate(intervals):
                 pc = (root + interval) % 12
                 weights[pc] = (1.6, 1.05, 1.0)[min(index, 2)]
-            # The leading tone and the ninth are common melodic colours over
-            # dominant-function triads; a light bump keeps those from being
-            # treated as errors when a chord has few observations.
             if quality == "maj":
                 weights[(root + 11) % 12] += 0.18
                 weights[(root + 2) % 12] += 0.12
@@ -160,15 +116,10 @@ def observation_base() -> np.ndarray:
             base[state] = weights / weights.sum()
     return base
 
-
 def duration_base(durations: Sequence[float]) -> np.ndarray:
-    """A gentle prior favouring whole bars over very short chords."""
     values = np.asarray(durations, dtype=np.float64)
-    # 4 quarter notes is the mode in 4/4; express the prior in bars-agnostic
-    # terms so 3/4 does not get a different shape.
     strength = 0.6 + 0.4 * np.exp(-0.5 * ((np.log2(values / 4.0)) / 0.9) ** 2)
     return strength / strength.sum()
-
 
 def extension_base(core: str, qualities: Sequence[str]) -> np.ndarray:
     preferred = {
@@ -187,16 +138,7 @@ def extension_base(core: str, qualities: Sequence[str]) -> np.ndarray:
         values[:] = 1.0
     return values / values.sum()
 
-
 def chord_prior_base(mode: int) -> np.ndarray:
-    """Weak tonic-relative prior over the 60 core triads.
-
-    Without this, a bag-of-pitch-class likelihood happily explains a melody
-    containing only C, D and E with an E augmented triad: the triad covers C
-    and E, and the absent G# costs it almost nothing.  A unigram term is the
-    standard fix, and it also keeps the decoder from inventing diminished
-    chords in a major-key song.
-    """
     scale = (0, 2, 4, 5, 7, 9, 11) if mode == 0 else (0, 2, 3, 5, 7, 8, 10)
     quality_weight = {"maj": 1.0, "min": 0.9, "dim": 0.22, "aug": 0.10, "sus": 0.30}
     weights = np.zeros(60, dtype=np.float64)
@@ -215,15 +157,8 @@ def chord_prior_base(mode: int) -> np.ndarray:
             weights[root * len(CORE_QUALITIES) + qindex] = root_weight * quality_weight[quality]
     return weights / weights.sum()
 
-
 def bass_base(qualities: Sequence[str] | None = None) -> np.ndarray:
-    # Root, third, fifth, seventh, other.
     return np.asarray([0.72, 0.14, 0.10, 0.03, 0.01], dtype=np.float64)
-
-
-# #
-# Counting
-# #
 
 def _phase_bucket(offset: float, beats_per_bar: float) -> int:
     phase = float(offset) % float(beats_per_bar)
@@ -233,16 +168,12 @@ def _phase_bucket(offset: float, beats_per_bar: float) -> int:
         return 1
     return 2
 
-
 def _snap_duration(value: float, durations: Sequence[float]) -> int | None:
     array = np.asarray(durations, dtype=np.float64)
     index = int(np.argmin(np.abs(array - float(value))))
-    # Accept anything within half a beat; the corpus writes ties and triplets
-    # that should not create a new duration class.
     if abs(array[index] - float(value)) <= 0.5:
         return index
     return None
-
 
 def _bass_class(bass: int | None, chord: Chord) -> int:
     if bass is None or bass == chord.root:
@@ -255,7 +186,6 @@ def _bass_class(bass: int | None, chord: Chord) -> int:
     if interval in (10, 11):
         return 3
     return 4
-
 
 @dataclass
 class Counts:
@@ -271,7 +201,6 @@ class Counts:
     modes: np.ndarray = field(default_factory=lambda: np.zeros(2))
     songs: int = 0
     transitions: int = 0
-
 
 def count_corpus(
     songs: Sequence[Song],
@@ -334,15 +263,9 @@ def count_corpus(
         counts.songs += 1
     return counts
 
-
 def _meter_index(beats_per_bar: float, meters: Sequence[float]) -> int:
     values = np.asarray(meters, dtype=np.float64)
     return int(np.argmin(np.abs(values - float(beats_per_bar))))
-
-
-# #
-# Fitting
-# #
 
 def fit_model(
     songs: Sequence[Song],
@@ -376,7 +299,6 @@ def fit_model(
             prior=chord_prior_base(mode)[None, :],
         )[0])
 
-    # Melody observation: chord-tone prior blended with the corpus marginal.
     global_pc = counts.observation.sum(axis=0)
     global_pc = (global_pc + 0.5) / (global_pc.sum() + 6.0)
     base = 0.85 * observation_base() + 0.15 * global_pc[None, :]
@@ -466,7 +388,7 @@ def fit_model(
                 log=(print if verbose else (lambda *args, **kwargs: None)),
             ).to_dict()
             tagger_report["path"] = str(tagger_path)
-        except Exception as exc:  # pragma: no cover - optional dependency
+        except Exception as exc:  # pragma: no cover
             tagger_report = {"error": str(exc)}
 
     stats = corpus_stats(songs)
@@ -532,9 +454,7 @@ def fit_model(
     }
     return model, report
 
-
 def top_transitions(matrix: np.ndarray, limit: int = 10) -> list[tuple[str, str, float]]:
-    """Human-readable most likely transitions (major mode by default)."""
     flat = np.argsort(matrix.ravel())[::-1][:limit]
     out = []
     for flat_index in flat:
@@ -547,7 +467,6 @@ def top_transitions(matrix: np.ndarray, limit: int = 10) -> list[tuple[str, str,
             float(matrix[previous, following]),
         ))
     return out
-
 
 def train_from_cache(
     config: TrainConfig | None = None,
@@ -574,7 +493,6 @@ def train_from_cache(
             print(f"  {previous:>6} -> {following:<6} {probability:.3f}")
         print("split:", report["split"])
     return model, report, splits
-
 
 def dump_report(report: dict, path: str | Path) -> None:
     Path(path).write_text(json.dumps(report, indent=2), encoding="utf-8")

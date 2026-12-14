@@ -1,17 +1,3 @@
-"""End-to-end: a sung take in, a finished accompaniment and mix out.
-
-This is the layer the app and the command line both use.  It keeps the three
-stages separate so each can be tested and reused:
-
-``analyze``  -> :class:`mysong.melody.AudioAnalysis`
-``harmonize`` -> :class:`mysong.harmonize.Harmonization`
-``arrange``  -> :class:`mysong.accompaniment.Arrangement`
-
-The mix places the accompaniment on the recording's beat grid.  A take that
-starts with a pickup before the first beat is handled by padding the
-accompaniment by the estimated beat offset; the vocal is never time-stretched.
-"""
-
 from __future__ import annotations
 
 import json
@@ -47,17 +33,8 @@ class SongProject:
     mix: np.ndarray
     sample_rate: int
     vocal: np.ndarray | None = None
-    #: The generated band as it sits in the mix (padded to the take's beat
-    #: grid, before the voice is added).  Kept because the app plays the band
-    #: under the untouched take as two sources instead of rendering it twice.
     backing: np.ndarray | None = None
-    #: The same band written at the app's one reference level, which is what the
-    #: page's ROBOT VOLUME player actually uses (``backing`` keeps the
-    #: renderer's own level for the CLI and for the WAV stems on disk).
     band_stem: np.ndarray | None = None
-    #: How far the stem has to come down to sit ``BAND_OFFSET_DB`` under this
-    #: take, in dB.  Always negative for a real recording; the page applies it
-    #: together with the ROBOT VOLUME slider, so the two sources are the mix.
     band_placement_db: float = 0.0
     paths: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -96,9 +73,12 @@ class SongProject:
         mix_path = out / "mix.wav"
         sf.write(mix_path, self.mix, sr, subtype="PCM_16")
         paths["mix"] = str(mix_path)
-        accompaniment = render_arrangement(
-            self.arrangement, sample_rate=sr, renderer=self.renderer
-        )
+        if self.backing is not None:
+            accompaniment = self.backing
+        else:
+            accompaniment = render_arrangement(
+                self.arrangement, sample_rate=sr, renderer=self.renderer
+            )
         accompaniment_path = out / "accompaniment.wav"
         sf.write(accompaniment_path, accompaniment, sr, subtype="PCM_16")
         paths["accompaniment"] = str(accompaniment_path)
@@ -115,6 +95,22 @@ class SongProject:
         self.paths = paths
         return paths
 
+def fit_band_to_take(band: np.ndarray, target: int, sample_rate: int) -> np.ndarray:
+    band = np.asarray(band)
+    target = max(0, int(target))
+    if band.shape[0] > target:
+        band = band[:target].copy()
+        fade = min(int(0.20 * sample_rate), target)
+        if fade > 1:
+            ramp = np.linspace(1.0, 0.0, fade, dtype=np.float32)
+            if band.ndim == 1:
+                band[-fade:] *= ramp
+            else:
+                band[-fade:] *= ramp[:, None]
+    elif band.shape[0] < target:
+        pad = np.zeros((target - band.shape[0],) + band.shape[1:], dtype=band.dtype)
+        band = np.concatenate([band, pad], axis=0)
+    return band
 
 def analyze_song(
     audio: np.ndarray | str | Path,
@@ -128,7 +124,6 @@ def analyze_song(
     sample_rate: int | None = None,
     backend: str = "pyin",
 ) -> tuple[AudioAnalysis, Harmonization]:
-    """Analyse and harmonize a take without rendering audio."""
     model = model or MySongModel.load()
     analysis = analyze_audio(
         audio,
@@ -146,7 +141,6 @@ def analyze_song(
         tempo_bpm=analysis.tempo.bpm,
     )
     return analysis, harmony
-
 
 def create_song(
     audio: np.ndarray | str | Path,
@@ -167,14 +161,8 @@ def create_song(
     render: bool = True,
     backend: str = "pyin",
     renderer: str = "auto",
+    groove: tuple[float, ...] | None = None,
 ) -> SongProject:
-    """Run the full pipeline.
-
-    ``style`` is the *harmony* style (:class:`mysong.harmonize.Style`);
-    ``arrangement_style`` names the backing band preset (``"pop"``, ``"jazz"``,
-    ...).  Keeping the two separate matters: the harmony model's observation
-    weight is not the same knob as "play brushes instead of a backbeat".
-    """
     model = model or MySongModel.load()
     if isinstance(style, ArrangementStyle):
         arrangement_style = style.name
@@ -213,6 +201,7 @@ def create_song(
         harmony,
         style=arrangement_style or DEFAULT_BAND,
         melody=analysis.notes,
+        groove=groove,
     )
     arrangement.sample_rate = sample_rate
     backing = (
@@ -220,19 +209,13 @@ def create_song(
         if render else np.zeros((1, 2), dtype=np.float32)
     )
 
-    # The vocal file starts at recording time zero; beat zero is
-    # ``beat_offset`` seconds later.  Pad the accompaniment so its first beat
-    # lands on the recording's first beat, then place the vocal at zero.  The
-    # voice is never stretched to fit the grid.
     lead_in = max(0.0, float(analysis.tempo.beat_offset))
-    # The band's own trim (a dense band sits further back) is part of where the
-    # band belongs, so it applies to the rendered mix and to the level the page
-    # plays the band at -- otherwise the download and the panel would disagree.
     band_offset = BAND_OFFSET_DB + float(band_gain_db) + float(arrangement.style.level_db)
     if render:
         if lead_in > 0:
             pad = np.zeros((int(round(lead_in * sample_rate)), 2), dtype=np.float32)
             backing = np.vstack([pad, backing])
+        backing = fit_band_to_take(backing, int(vocal.shape[0]), sample_rate)
         mixed = (
             mix_with_vocal(
                 backing,
@@ -250,8 +233,6 @@ def create_song(
         mixed = backing
 
     band_stem = level_band_stem(backing) if render else None
-    # No ``band_gain_db`` here: that is the panel's ROBOT VOLUME, applied to the
-    # player, and baking it in as well would count the slider twice.
     placement_db = (
         band_placement_gain_db(
             vocal,
@@ -279,13 +260,11 @@ def create_song(
         renderer=renderer,
     )
 
-
 def render_song(
     audio: np.ndarray | str | Path,
     out_dir: str | Path,
     **kwargs: Any,
 ) -> SongProject:
-    """One-call convenience used by the CLI and the HTTP API."""
     project = create_song(audio, **kwargs)
     project.save(out_dir)
     return project

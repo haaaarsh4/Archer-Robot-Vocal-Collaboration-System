@@ -1,10 +1,3 @@
-"""Typed configuration for the in-repo SingSong implementation.
-
-Everything here is optional at import time: the server can ask for a status
-report on a machine with no GPU and no checkpoints, and the training scripts can
-run on a cluster with a different YAML.  No torch import, so ``--help`` and
-status checks stay fast.
-"""
 from __future__ import annotations
 
 import os
@@ -25,19 +18,8 @@ def _as_path(value: Any, *, root: Path = PROJECT_ROOT) -> Path | None:
         path = root / path
     return path
 
-
 @dataclass(frozen=True)
 class Stage12Config:
-    """The T5 encoder-decoder that predicts semantic + coarse instrumental codes.
-
-    ``base`` follows the paper's t5.1.1.base shape (12 encoder and 12 decoder
-    layers, d_model 768, 12 heads, d_ff 3072, dropout 0.1).  ``xl`` follows the
-    published 3B scaling direction (24 layers, d_model 1024, 32 heads,
-    d_ff 16384).  The vocabulary here is 5122 rather than T5's 32k sentencepiece
-    vocabulary, so the parameter count is not identical to stock T5; the
-    transformer shape, depth, dropout and fixed positional encodings are.
-    """
-
     preset: str = "base"
     d_model: int = 768
     encoder_layers: int = 12
@@ -79,11 +61,8 @@ class Stage12Config:
             raise ValueError(f"unknown stage12 model keys: {sorted(unknown)}")
         return replace(base, **raw)
 
-
 @dataclass(frozen=True)
 class FineConfig:
-    """The decoder-only transformer that predicts fine codes from coarse codes."""
-
     preset: str = "base"
     d_model: int = 768
     layers: int = 12
@@ -122,11 +101,8 @@ class FineConfig:
             raise ValueError(f"unknown fine model keys: {sorted(unknown)}")
         return replace(base, **raw)
 
-
 @dataclass(frozen=True)
 class CodecConfig:
-    """SoundStream-shaped 16 kHz codec, 12 RVQ books, 50 Hz frames."""
-
     sample_rate: int = 16000
     latent_dim: int = 128
     channels: tuple[int, ...] = (32, 64, 128, 256)
@@ -166,18 +142,14 @@ class CodecConfig:
     def num_fine(self) -> int:
         return self.num_quantizers - self.num_coarse
 
-
 def _prod(values: tuple[int, ...]) -> int:
     out = 1
     for value in values:
         out *= int(value)
     return out
 
-
 @dataclass(frozen=True)
 class SemanticConfig:
-    """w2v-BERT / HuBERT features plus the k-means codebook from the paper."""
-
     backend: str = "w2vbert"
     model_path: str = "data/singsong/semantic/w2v-bert-2.0"
     sample_rate: int = 16_000
@@ -200,7 +172,6 @@ class SemanticConfig:
         if unknown:
             raise ValueError(f"unknown semantic keys: {sorted(unknown)}")
         return cls(**raw)
-
 
 @dataclass(frozen=True)
 class DataConfig:
@@ -231,7 +202,6 @@ class DataConfig:
             raise ValueError(f"unknown data keys: {sorted(unknown)}")
         return cls(**raw)
 
-
 @dataclass(frozen=True)
 class InferenceConfig:
     temperature: float = 0.85
@@ -261,7 +231,6 @@ class InferenceConfig:
             raise ValueError(f"unknown inference keys: {sorted(unknown)}")
         return cls(**raw)
 
-
 @dataclass(frozen=True)
 class PathsConfig:
     codec: str = "checkpoints/singsong/soundstream.pt"
@@ -277,7 +246,6 @@ class PathsConfig:
         if unknown:
             raise ValueError(f"unknown artifact keys: {sorted(unknown)}")
         return cls(**raw)
-
 
 @dataclass(frozen=True)
 class SingSongConfig:
@@ -316,7 +284,6 @@ class SingSongConfig:
             inference=InferenceConfig.from_dict(raw.get("inference")),
         )
 
-    # Artifact paths and accurate readiness
     def resolve(self, value: str | None) -> Path | None:
         return _as_path(value)
 
@@ -341,14 +308,6 @@ class SingSongConfig:
         return self.resolve(self.semantic.kmeans_path)
 
     def missing_artifacts(self) -> list[str]:
-        """Every file this configuration needs but cannot find.
-
-        A missing checkpoint is not an exception: it is the normal state of a
-        fresh clone, and the UI is supposed to say exactly which artifact is
-        missing rather than pretend the mode works.  The semantic model may be
-        a Hugging Face directory or a local directory; either way it has to
-        exist on disk because this project never downloads at inference time.
-        """
         missing: list[str] = []
         for label, path in (
             ("SoundStream codec checkpoint", self.codec_path),
@@ -399,23 +358,19 @@ class SingSongConfig:
             },
         }
 
-
 def _stage12_params(cfg: Stage12Config) -> int:
     d = cfg.d_model
     emb = 5122 * d
-    layer = 4 * d * d + 2 * d * cfg.d_ff + 2 * d * d  # self, cross, ffn
+    layer = 4 * d * d + 2 * d * cfg.d_ff + 2 * d * d
     return emb + cfg.encoder_layers * (4 * d * d + 2 * d * cfg.d_ff) + \
         cfg.decoder_layers * layer + d
-
 
 def _fine_params(cfg: FineConfig) -> int:
     d = cfg.d_model
     emb = 4096 * d + 8194 * d
     return emb + cfg.layers * (4 * d * d + 2 * d * cfg.d_ff) + d
 
-
 def load_sing_song_config(raw: Mapping[str, Any] | None = None) -> SingSongConfig:
-    """Load the ``singsong`` block from config.yaml (or a supplied mapping)."""
     if raw is None:
         config_path = PROJECT_ROOT / "config" / "config.yaml"
         with open(config_path, encoding="utf-8") as fh:

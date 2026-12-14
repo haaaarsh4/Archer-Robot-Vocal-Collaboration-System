@@ -12,36 +12,23 @@ def init_weights(m, mean=0.0, std=0.01):
     if classname.find("Conv") != -1:
         m.weight.data.normal_(mean, std)
 
-
 def get_padding(kernel_size, dilation=1):
     return int((kernel_size * dilation - dilation) / 2)
 
-
-# def convert_pad_shape(pad_shape):
-#     l = pad_shape[::-1]
-#     pad_shape = [item for sublist in l for item in sublist]
-#     return pad_shape
-
-
 def kl_divergence(m_p, logs_p, m_q, logs_q):
-    """KL(P||Q)"""
     kl = (logs_q - logs_p) - 0.5
     kl += (
         0.5 * (torch.exp(2.0 * logs_p) + ((m_p - m_q) ** 2)) * torch.exp(-2.0 * logs_q)
     )
     return kl
 
-
 def rand_gumbel(shape):
-    """Sample from the Gumbel distribution, protect from overflows."""
     uniform_samples = torch.rand(shape) * 0.99998 + 0.00001
     return -torch.log(-torch.log(uniform_samples))
-
 
 def rand_gumbel_like(x):
     g = rand_gumbel(x.size()).to(dtype=x.dtype, device=x.device)
     return g
-
 
 def slice_segments(x, ids_str, segment_size=4):
     ret = torch.zeros_like(x[:, :, :segment_size])
@@ -51,7 +38,6 @@ def slice_segments(x, ids_str, segment_size=4):
         ret[i] = x[i, :, idx_str:idx_end]
     return ret
 
-
 def slice_segments2(x, ids_str, segment_size=4):
     ret = torch.zeros_like(x[:, :segment_size])
     for i in range(x.size(0)):
@@ -59,7 +45,6 @@ def slice_segments2(x, ids_str, segment_size=4):
         idx_end = idx_str + segment_size
         ret[i] = x[i, idx_str:idx_end]
     return ret
-
 
 def rand_slice_segments(x, x_lengths=None, segment_size=4):
     b, d, t = x.size()
@@ -69,7 +54,6 @@ def rand_slice_segments(x, x_lengths=None, segment_size=4):
     ids_str = (torch.rand([b]).to(device=x.device) * ids_str_max).to(dtype=torch.long)
     ret = slice_segments(x, ids_str, segment_size)
     return ret, ids_str
-
 
 def get_timing_signal_1d(length, channels, min_timescale=1.0, max_timescale=1.0e4):
     position = torch.arange(length, dtype=torch.float)
@@ -86,23 +70,19 @@ def get_timing_signal_1d(length, channels, min_timescale=1.0, max_timescale=1.0e
     signal = signal.view(1, channels, length)
     return signal
 
-
 def add_timing_signal_1d(x, min_timescale=1.0, max_timescale=1.0e4):
     b, channels, length = x.size()
     signal = get_timing_signal_1d(length, channels, min_timescale, max_timescale)
     return x + signal.to(dtype=x.dtype, device=x.device)
-
 
 def cat_timing_signal_1d(x, min_timescale=1.0, max_timescale=1.0e4, axis=1):
     b, channels, length = x.size()
     signal = get_timing_signal_1d(length, channels, min_timescale, max_timescale)
     return torch.cat([x, signal.to(dtype=x.dtype, device=x.device)], axis)
 
-
 def subsequent_mask(length):
     mask = torch.tril(torch.ones(length, length)).unsqueeze(0).unsqueeze(0)
     return mask
-
 
 def fused_add_tanh_sigmoid_multiply(input_a, input_b, n_channels):
     n_channels_int = n_channels[0]
@@ -112,21 +92,12 @@ def fused_add_tanh_sigmoid_multiply(input_a, input_b, n_channels):
     acts = t_act * s_act
     return acts
 
-
-# def convert_pad_shape(pad_shape):
-#     l = pad_shape[::-1]
-#     pad_shape = [item for sublist in l for item in sublist]
-#     return pad_shape
-
-
 def convert_pad_shape(pad_shape) :
     return torch.tensor(pad_shape).flip(0).reshape(-1).int().tolist()
-
 
 def shift_1d(x):
     x = F.pad(x, convert_pad_shape([[0, 0], [0, 0], [1, 0]]))[:, :, :-1]
     return x
-
 
 def sequence_mask(length, max_length = None):
     if max_length is None:
@@ -134,12 +105,7 @@ def sequence_mask(length, max_length = None):
     x = torch.arange(max_length, dtype=length.dtype, device=length.device)
     return x.unsqueeze(0) < length.unsqueeze(1)
 
-
 def generate_path(duration, mask):
-    """
-    duration: [b, 1, t_x]
-    mask: [b, 1, t_y, t_x]
-    """
     device = duration.device
 
     b, _, t_y, t_x = mask.shape
@@ -151,7 +117,6 @@ def generate_path(duration, mask):
     path = path - F.pad(path, convert_pad_shape([[0, 0], [1, 0], [0, 0]]))[:, :-1]
     path = path.unsqueeze(1).transpose(2, 3) * mask
     return path
-
 
 def clip_grad_value_(parameters, clip_value, norm_type=2):
     if isinstance(parameters, torch.Tensor):

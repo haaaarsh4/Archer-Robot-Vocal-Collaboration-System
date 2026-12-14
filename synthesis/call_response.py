@@ -1,98 +1,3 @@
-"""
-Call and response, composed rather than approximated.
-=====================================================
-
-This module replaces the whole of what "call and response" used to be in this
-project, which was one line of arithmetic: take the last pitch Archer sang
-before a pause, pull it 65% of the way toward an inferred tonic, hold that one
-note for two beats. One held note is not an answer. It has no phrase, no
-cadence, no resolution and no reply in it, and a listener never once hears it
-as call and response.
-
-WHAT ACTUALLY MAKES SOMETHING SOUND LIKE CALL AND RESPONSE. Read from the
-practice itself (see the sources this design was built from, listed at the
-bottom of this docstring):
-
-  - It is a CONVERSATION between two voices: one phrase is stated (the call),
-    and a DIFFERENT voice answers with a phrase of its own (the response).
-    The answer is a phrase, not a note, and it is not the same performance
-    continuing, it is a second speaker.
-  - The two halves are joined by a cadence relationship. The call tends to
-    hang (a half cadence on the 5th, or an open ending on the 2nd/4th/6th, or
-    a leading tone that never arrives); the response finishes the thought by
-    arriving on the tonic, and it arrives by step - the 2nd falling to the 1st
-    or the 7th rising to the 1st - which is the melodic definition of a
-    conclusive cadence in the whole tonal tradition (Caplin, the standard
-    period model: antecedent ends weak, consequent ends strong).
-  - The response is RECOGNIZABLY DERIVED from the call. The strongest and
-    most audible form of that is the parallel period: the answer re-enters on
-    the call's own material (its rhythm, its opening degrees) and then goes
-    where the call did not go. That is what makes the second phrase read as an
-    answer TO THIS CALL rather than as an unrelated line.
-  - Where the call already closed (it ended on the tonic), the answer does not
-    resolve again, it AGREES: gospel congregations and work-song groups repeat
-    the leader's line back. That echo is a real and distinct response, and it
-    is what keeps this mode from answering every phrase with the same gesture.
-  - Timing is the whole game. A response never overlaps the call. It enters in
-    the space the call left - late enough to be heard as a reply, soon enough
-    to be heard as an answer - and it stops before the next call arrives.
-  - The answering voice is a different voice: a different register, a
-    different phrase rhythm, a different word, a different distance. The
-    responder has its own identity and keeps it for the whole track.
-
-HOW THIS IS IMPLEMENTED (each step is one class below):
-
-  1.  CallSegmenter        the sung pitch curve becomes NOTES (reusing
-                           melody_voice.track_notes, which already corrects
-                           octave errors and de-jitters), and the notes become
-                           CALLS - phrases separated by real pauses.
-  2.  Key                  the track's key, estimated over the whole thing
-                           from duration-weighted pitch content, plus the
-                           track's own tuning offset (so the answer is in tune
-                           with the recording, not with A440).
-  3.  read_cadence         what the call DID to us, in cadence terms: closed on
-                           the tonic, a half cadence on the 5th, open on the
-                           2nd/4th/6th, a leaning 7th, or unresolved.
-  4.  Responder.plan       the answer, built in SCALE DEGREES: a degree pattern
-                           chosen from the cadence class and the room available,
-                           a rhythm taken from the call's own tail (extended on
-                           the final note, because a cadence lands on a longer
-                           note), a register anchored a fixed interval below
-                           the call's own ending, and dynamics that follow the
-                           call's own loudness.
-  5.  render_answers       the plan becomes audio: one word from the robot's
-                           voice bank is sung across the whole answer by the
-                           WORLD vocoder (synthesis.world_voice), so the
-                           formants and consonants stay the recording's own
-                           while the pitch follows the composed line, with a
-                           scoop on the entry, portamento between notes,
-                           vibrato on held notes and a settle at the end.
-  6.  LiveCallResponder    the same rules run causally, one frame at a time,
-                           for the live microphone path, which cannot see the
-                           future and therefore answers conservatively.
-
-SOURCES THE RULES COME FROM (all read for this implementation, not guessed):
-
-  - "Call and response (music)", Wikipedia: leader/chorus response, question
-    and answer, echo response, coro-pregon, work songs and lining out.
-  - "Call and Response Explained, With Notation", Motifkit: echo response vs
-    varied response, the blues AAB shape ("restate the call, then answer it"),
-    and the explicit contrast with a period (a response needs no matching
-    length, only to read as a reply).
-  - "Call and Response: Antecedent and Consequent Phrases",
-    musictheoryauthority.com, and "The Period", musictheory.pugetsound.edu:
-    the antecedent ends on a weaker cadence (usually half cadence, sometimes an
-    imperfect authentic cadence), the consequent ends on a stronger one with
-    the melody arriving on the tonic; parallel periods restate the basic idea
-    and make the differing cadence audible precisely because the openings
-    match; a repeated phrase is NOT a period.
-  - "Periods", SFCM online materials: the antecedent is interrogative and ends
-    non-final; Caplin's basic idea + contrasting idea is cited there and in the
-    sources above.
-
-Nothing in here holds a note for two beats and calls it an answer.
-"""
-
 from __future__ import annotations
 
 import math
@@ -102,24 +7,14 @@ from typing import Optional, Sequence
 import numpy as np
 
 
-# Scales and keys
-
 MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
 MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
 
-# Krumhansl-Kessler key profiles, the same pair HarmonyEngine._infer_key
-# already correlates against, reused here so the two engines agree about what
-# key a track is in.
 KRUMHANSL_MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
                             2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 KRUMHANSL_MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
                             2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 
-# How much a phrase's own resting pitch argues for its pitch class being the
-# tonic/dominant, on the same scale as the key-profile correlation it is added
-# to (see estimate_key). Enough to break a near-tie (a three-note phrase fits
-# several keys about equally) and not enough to overrule the profile: on a real
-# track, which has many notes, the correlation is the stronger evidence.
 KEY_FINAL_BONUS = 0.30
 KEY_DOMINANT_FINAL_BONUS = 0.10
 
@@ -129,23 +24,17 @@ NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 def hz_to_midi(hz: float) -> float:
     return 69.0 + 12.0 * math.log2(hz / 440.0) if hz and hz > 0 else 0.0
 
-
 def midi_to_hz(midi: float) -> float:
     return float(440.0 * (2.0 ** ((midi - 69.0) / 12.0)))
 
-
 def note_name(hz: float) -> str:
-    """A note name for a log line or the panel's own text."""
     if not hz or hz <= 0:
         return "-"
     midi = int(round(hz_to_midi(hz)))
     return f"{NOTE_NAMES[midi % 12]}{midi // 12 - 1}"
 
-
 @dataclass(frozen=True)
 class Key:
-    """A key, plus the tuning grid the recording itself was sung to."""
-
     root_pc: int = 0
     minor: bool = False
     tuning_cents: float = 0.0
@@ -158,11 +47,6 @@ class Key:
         return f"{NOTE_NAMES[self.root_pc % 12]} {'minor' if self.minor else 'major'}"
 
     def degree(self, hz: float, tolerance_cents: float = 65.0) -> Optional[tuple[int, float]]:
-        """(scale-degree index 0..6, cents off that degree) for a sung pitch.
-
-        None means the pitch is not close enough to any degree of this key to
-        be read as one, which is a real answer in itself (see CADENCE_OPEN).
-        """
         if not hz or hz <= 0:
             return None
         rel = (hz_to_midi(hz) - self.root_pc) % 12.0
@@ -180,12 +64,6 @@ class Key:
         return best_i, best_off * 100.0
 
     def midi_for_degree(self, degree: int, near_midi: float) -> float:
-        """The MIDI pitch of a scale degree, at the octave nearest `near_midi`.
-
-        Degrees past 6 continue into the next octave and negative degrees
-        continue down (divmod handles both), so a degree pattern can move
-        freely between octaves while every pitch in it stays in the key.
-        """
         octave, index = divmod(int(degree), 7)
         pc = (self.root_pc + self.scale[index]) % 12
         base = near_midi + 12.0 * octave
@@ -196,26 +74,10 @@ class Key:
             pitch += 12.0
         return pitch
 
-
 def estimate_key(note_hz: Sequence[float], weights: Optional[Sequence[float]] = None,
                  tuning_cents: float = 0.0,
                  final_hz: Optional[Sequence[float]] = None,
                  final_weights: Optional[Sequence[float]] = None) -> Key:
-    """The track's key from its own sung notes, weighted by how long each was held.
-
-    Weighting by DURATION is the difference between this and
-    HarmonyEngine._infer_key (which counts frames of a rolling window): a
-    quarter note held for a second should not count the same as a sixteenth in
-    a passing turn, and in an offline render the whole track can be measured at
-    once, so the key does not wander while the answer is being composed.
-
-    The phrases' own FINAL notes are counted separately and weighted in on top,
-    which is the old "final tone" rule of key finding and it matters more than
-    it looks here: three or four notes of melody fit several keys equally well,
-    and the one thing about a sung phrase that is nearly always decisive is
-    where it came to rest. A small share also goes to the 5th, because a track
-    that keeps hanging on a half cadence legitimately rests there a lot.
-    """
     vals = [h for h in note_hz if h and h > 0]
     if not vals:
         return Key(0, False, tuning_cents)
@@ -252,88 +114,68 @@ def estimate_key(note_hz: Sequence[float], weights: Optional[Sequence[float]] = 
                 best_corr, best_root, best_minor = corr, root, minor
     return Key(best_root, best_minor, tuning_cents)
 
-
 def snap_to_grid(hz: float, tuning_cents: float) -> float:
-    """Move a pitch onto the recording's own tuning grid.
-
-    A tracked note sits wherever the singer actually sang it; the answer has to
-    be tuned to THAT (the same rule the single-word renderer follows), or the
-    two voices beat against each other by a few tens of cents for the whole
-    track.
-    """
     if not hz or hz <= 0:
         return hz
     cents = 1200.0 * math.log2(hz / 440.0)
     snapped = (cents - tuning_cents) / 100.0
     return float(440.0 * (2.0 ** ((round(snapped) * 100.0 + tuning_cents) / 1200.0)))
 
-
-# Configuration
-
 @dataclass
 class CallResponseCfg:
-    """Every number this mode's musical judgement rests on, in one place."""
-
-    # where a call ends and the answer may begin
-    phrase_gap_s: float = 0.34          # silence that ends a call
-    release_allowance_s: float = 0.08   # the singer's own release tail, not detected as voiced
-    gap_beats: float = 0.50             # nominal space before the answer enters
+    phrase_gap_s: float = 0.34
+    release_allowance_s: float = 0.08
+    gap_beats: float = 0.50
     gap_min_s: float = 0.22
     gap_max_s: float = 0.42
-    gap_jitter_s: float = 0.025         # a human entry is not metronomic
-    min_room_s: float = 0.30            # below this there is no answer to give
-    tail_guard_s: float = 0.10          # silence left before the next call
+    gap_jitter_s: float = 0.025
+    min_room_s: float = 0.30
+    tail_guard_s: float = 0.10
 
-    # what counts as a call
     min_call_s: float = 0.30
-    min_call_rms_ratio: float = 0.25    # a call this much quieter than the track's median is a cough, not a phrase
+    min_call_rms_ratio: float = 0.25
 
-    # how big an answer the room allows
-    room_medium_s: float = 0.85         # room left after the gap, beyond this a 3+ note answer fits
+    room_medium_s: float = 0.85
     room_long_s: float = 1.55
     min_answer_span_s: float = 0.38
     max_answer_span_s: float = 2.80
     short_span_s: float = 0.62
-    medium_call_share: float = 0.55     # an answer this long relative to the call ...
+    medium_call_share: float = 0.55
     long_call_share: float = 0.72
-    long_extra_s: float = 0.35          # ... plus the room the quote/resolve needs
+    long_extra_s: float = 0.35
 
-    # the line itself
-    resolve_below_semitones: float = 7.0    # where a RESOLVING answer sits, relative to the call's ending
-    echo_below_semitones: float = 4.0       # where an ECHOING answer sits
-    min_register_drop_semitones: float = 3.0   # an answer never doubles the call in place
-    tonic_floor_hz: float = 165.0           # the answer's own tonic is clamped into this band (E3-G4)
+    resolve_below_semitones: float = 7.0
+    echo_below_semitones: float = 4.0
+    min_register_drop_semitones: float = 3.0
+    tonic_floor_hz: float = 165.0
     tonic_ceil_hz: float = 415.0
     line_lowest_hz: float = 140.0
     line_highest_hz: float = 640.0
     line_max_span_semitones: float = 14.0
     max_answer_notes: int = 5
-    final_note_share: float = 0.42          # the cadence's own landing note, as a share of the answer's span
-    final_note_max_share: float = 0.58      # ... and a ceiling on that share, so the rest of the answer keeps its room
+    final_note_share: float = 0.42
+    final_note_max_share: float = 0.58
     final_note_min_s: float = 0.34
     final_note_max_s: float = 1.20
-    final_note_extend: float = 1.55         # how much longer the closing note is than the call's own tail
+    final_note_extend: float = 1.55
     min_note_s: float = 0.17
     rhythm_quantum_s: float = 0.02
 
-    # dynamics
-    level_ratio: float = 1.0            # the answer's loudness against the call's own
+    level_ratio: float = 1.0
     level_min: float = 0.62
     level_max: float = 1.25
-    final_note_db: float = 1.4          # a cadence lands, so the last note is the loudest
-    answer_peak: float = 0.72           # the rendered phrase's own peak before the mix
+    final_note_db: float = 1.4
+    answer_peak: float = 0.72
 
-    # the answering voice
     takes: tuple[str, ...] = ("cold", "moon", "need", "remember", "snow",
                               "shell", "voyage", "ohoho", "lalanana")
     long_takes: tuple[str, ...] = ("ohoho", "lalanana", "welcome to reality",
                                    "you know you're going to feel it")
-    take_repeat_penalty: float = 1.30   # how much the previous answer's word is avoided
-    take_brightness_bias: float = 0.30  # prefer the rounder of two equally-fitting takes
+    take_repeat_penalty: float = 1.30
+    take_brightness_bias: float = 0.30
     trim_silence: bool = True
     trim_floor_db: float = -42.0
 
-    # phrasing of the rendered answer
     portamento_s: float = 0.075
     scoop_cents: float = 45.0
     scoop_s: float = 0.10
@@ -345,11 +187,11 @@ class CallResponseCfg:
     drift_rate_hz: float = 0.63
     release_fall_cents: float = 30.0
     release_fall_s: float = 0.13
-    note_dip: float = 0.34              # how far the level dips between two notes of the answer
+    note_dip: float = 0.34
     note_dip_s: float = 0.075
     phrase_attack_s: float = 0.024
     phrase_release_s: float = 0.11
-    stereo_spread: float = 0.0          # the robot part is mono in this pipeline; kept for the record
+    stereo_spread: float = 0.0
 
     @classmethod
     def from_config(cls, cfg: dict) -> "CallResponseCfg":
@@ -371,9 +213,6 @@ class CallResponseCfg:
                     pass
         return out
 
-
-# 1. Notes and calls
-
 @dataclass
 class CallNote:
     start_s: float
@@ -385,11 +224,8 @@ class CallNote:
     def duration_s(self) -> float:
         return max(0.0, self.end_s - self.start_s)
 
-
 @dataclass
 class Call:
-    """One complete phrase of Archer's: the thing the robot answers."""
-
     start_s: float
     end_s: float
     notes: list[CallNote]
@@ -405,7 +241,6 @@ class Call:
 
     @property
     def mean_hz(self) -> float:
-        """Duration-weighted mean pitch, the phrase's own centre of gravity."""
         total = sum(n.duration_s for n in self.notes) or 1.0
         return float(sum(n.hz * n.duration_s for n in self.notes) / total)
 
@@ -424,7 +259,6 @@ class Call:
         names = " ".join(f"{note_name(n.hz)}({n.duration_s:.2f}s)" for n in self.notes)
         return f"{self.start_s:6.2f}-{self.end_s:6.2f}s  {names}"
 
-
 @dataclass
 class TrackAnalysis:
     calls: list[Call]
@@ -434,21 +268,10 @@ class TrackAnalysis:
     first_onset_s: float
     last_end_s: float
 
-
 def segment_calls(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
                   frame_hop_s: float, cfg: CallResponseCfg,
                   audio: Optional[np.ndarray] = None, sr: Optional[int] = None,
                   frame_size: Optional[int] = None) -> list[Call]:
-    """A per-frame pitch curve becomes the list of phrases Archer actually sang.
-
-    The note layer is NOT written here: melody_voice.track_notes
-    already does this job properly for this project, including the two things a
-    naive segmenter gets wrong on real recorded voice (a detector reading an
-    octave out, and vibrato splitting one note into four). It runs with the
-    audio in hand so its spectral octave evidence is available, and with its
-    own tuning-grid snap off, since the answer is snapped to that grid later,
-    at the point where it is placed rather than at the point where it is read.
-    """
     from synthesis.melody_voice import track_notes
 
     times = np.asarray(times, dtype=np.float64)
@@ -487,12 +310,10 @@ def segment_calls(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
 
     return [c for c in calls if c.span_s >= cfg.min_call_s and c.mean_rms > 0]
 
-
 def _close_call(notes: list[CallNote]) -> Call:
     weights = np.array([max(n.duration_s, 1e-3) for n in notes], dtype=np.float64)
     mean_rms = float(np.average([n.rms for n in notes], weights=weights)) if notes else 0.0
     return Call(notes[0].start_s, notes[-1].end_s, list(notes), mean_rms)
-
 
 def analyze_track(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
                   frame_hop_s: float, cfg: CallResponseCfg,
@@ -528,33 +349,22 @@ def analyze_track(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
 
     return TrackAnalysis(calls, key, tuning, median_rms, first_onset, last_end)
 
-
-# 2. What the call did: its cadence
-
-CADENCE_TONIC = "tonic"            # it closed: arrived home on the 1st degree
-CADENCE_WEAK_TONIC = "weak_tonic"  # the 3rd: an imperfect arrival, closed but not settled
-CADENCE_HALF = "half"              # the 5th: the classic open ending that demands an answer
-CADENCE_OPEN = "open"              # the 2nd, 4th or 6th: hanging, unresolved
-CADENCE_LEADING = "leading"        # the 7th: leaning, and it never arrived
-CADENCE_UNRESOLVED = "unresolved"  # not on the key at all, or no stable final note
+CADENCE_TONIC = "tonic"
+CADENCE_WEAK_TONIC = "weak_tonic"
+CADENCE_HALF = "half"
+CADENCE_OPEN = "open"
+CADENCE_LEADING = "leading"
+CADENCE_UNRESOLVED = "unresolved"
 
 
 @dataclass
 class Cadence:
     kind: str
-    degree: Optional[int]       # 0..6, the final note's degree index, when it has one
-    held_s: float               # how long the closing note was held
-    is_cadence: bool            # false when the phrase just stopped rather than closed
-
+    degree: Optional[int]
+    held_s: float
+    is_cadence: bool
 
 def read_cadence(call: Call, key: Key) -> Cadence:
-    """Classify how the call ended, which is what decides how the answer answers.
-
-    A phrase whose last note is a short clipped blip is not a cadence: it was
-    cut off mid-motion. That reads as open regardless of which degree it
-    happened to land on, which is what makes the robot answer a phrase that
-    stops abruptly instead of treating it as a statement that finished.
-    """
     if not call.notes:
         return Cadence(CADENCE_UNRESOLVED, None, 0.0, False)
     last = call.notes[-1]
@@ -579,41 +389,25 @@ def read_cadence(call: Call, key: Key) -> Cadence:
         return Cadence(CADENCE_LEADING, index, held, True)
     return Cadence(CADENCE_OPEN, index, held, True)
 
-
-# 3. The answer
-
-ANSWER_RESOLVE = "resolve"      # the call hung, so the answer finishes it
-ANSWER_ECHO = "echo"            # the call closed, so the answer agrees with it
-ANSWER_SETTLE = "settle"        # the call ended off the key: land it anyway
-ANSWER_SINGLE = "single"        # only a moment of room: one note, and make it count
+ANSWER_RESOLVE = "resolve"
+ANSWER_ECHO = "echo"
+ANSWER_SETTLE = "settle"
+ANSWER_SINGLE = "single"
 
 
 def _dedupe(degrees: list[int]) -> list[int]:
-    """Drop a repeated neighbouring degree, which realisation would collapse anyway."""
     out: list[int] = []
     for degree in degrees:
         if not out or out[-1] != degree:
             out.append(degree)
     return out or [0]
 
-
 def _compress(line: list[int], budget: int) -> list[int]:
-    """Fit a longer cadential run into a smaller note budget without losing its ends.
-
-    What must survive is the note the call actually hung on (the answer's
-    pickup, which is what makes the phrase an answer TO THIS CALL), the
-    stepwise approach, and the tonic. Notes are dropped from the middle of the
-    run, evenly, rather than from its front: trimming the front turns a
-    descending answer into a random cluster of notes near the tonic, which is
-    precisely the thing that stops sounding like a reply.
-    """
     if budget <= 1:
         return [line[-1]]
     if len(line) <= budget:
         return line
     if budget == 2:
-        # with two notes there is no room to pick the call's degree up and land
-        # as well, so the arrival itself is what survives: a step into the tonic
         return _dedupe(line[-2:])
     head, tail = line[0], line[-2:]
     middle = line[1:-2]
@@ -624,21 +418,17 @@ def _compress(line: list[int], budget: int) -> list[int]:
     chosen = [middle[min(len(middle) - 1, int(i * step))] for i in range(keep)]
     return _dedupe([head] + chosen + tail)
 
-
 @dataclass
 class AnswerNote:
-    start_s: float      # relative to the answer's own start
+    start_s: float
     dur_s: float
     hz: float
     degree: int
     accent: float = 1.0
     scoop: bool = True
 
-
 @dataclass
 class Answer:
-    """One composed response, placed on the track's own timeline."""
-
     start_s: float
     call: Call
     cadence: Cadence
@@ -661,18 +451,7 @@ class Answer:
         return (f"{self.start_s:6.2f}s {self.form:6s} take={self.take:9s} "
                 f"call[{self.cadence.kind}] {line}")
 
-
 class Responder:
-    """The answering voice: one identity, many answers.
-
-    The identity is chosen once for the track (which words it may sing, how
-    loud it answers, which form it favours) so the whole track sounds like ONE
-    group answering, while each answer's melody is composed against the call it
-    is actually answering. That split - a fixed responder, a tailored answer -
-    is exactly the split the practice has: the leader improvises, the group's
-    response is stable.
-    """
-
     def __init__(self, key: Key, cfg: CallResponseCfg,
                  brightness: Optional[dict[str, float]] = None,
                  available: Optional[Sequence[str]] = None,
@@ -684,7 +463,6 @@ class Responder:
         self.available = [str(n).strip().lower() for n in (available or [])]
         self._last_take: Optional[str] = None
 
-    # take choice
     def take_length(self, name: str) -> float:
         key = name.strip().lower()
         if key in self.lengths:
@@ -692,19 +470,6 @@ class Responder:
         return float(_TAKE_LENGTHS.get(key, 1.25))
 
     def choose_take(self, span_s: float) -> str:
-        """The word this answer is sung on: the one whose own length fits it.
-
-        A vocable take is a real recording of a real word, 1.0 to 3.9 seconds
-        long. Sung across an answer that lasts about as long as it does, its
-        syllables land across the notes of the answer the way a lyric does over
-        a phrase. Too long and the word is cut off mid-way; much too short and
-        it has to start over inside the phrase. So the fit is the first term,
-        and the second term steers toward the rounder-sounding words when two
-        takes fit equally well, because the answering voice should be the
-        darker of the two voices in the room. The word sung by the previous
-        answer is pushed away, so the responder is one voice with more than one
-        thing to say rather than a loop.
-        """
         pool = list(self.cfg.takes)
         if span_s > 1.7:
             pool = pool + list(self.cfg.long_takes)
@@ -727,17 +492,8 @@ class Responder:
         self._last_take = choice
         return choice
 
-    # the degree pattern
     def degree_pattern(self, cadence: Cadence, form: str, call: Call,
                        note_budget: int) -> list[int]:
-        """The shape of the answer, in scale degrees, before any octave is chosen.
-
-        The pattern ends on 0 (the tonic) for every form except the echo whose
-        own last degree is the tonic already, and every non-echo pattern ends
-        with the 2 -> 1 or the 7 -> 1 approach, which is what makes the arrival
-        read as a real cadence rather than as a note that happens to be first
-        in the scale.
-        """
         tail_degrees = [d for d in call.degrees(self.key) if d is not None]
         final_degree = tail_degrees[-1] if tail_degrees else None
 
@@ -745,9 +501,6 @@ class Responder:
             return [0]
 
         if form == ANSWER_ECHO:
-            # Agreement: the group sings back what the leader just said, ending
-            # where the leader ended. The phrase's last 1-3 degrees, in order,
-            # with the tonic appended when the call did not already land there.
             quoted = [d for d in call.degrees(self.key)][-min(3, note_budget):]
             quoted = [d for d in quoted if d is not None]
             if not quoted:
@@ -755,63 +508,35 @@ class Responder:
             if quoted[-1] != 0:
                 quoted = quoted[-max(1, note_budget - 1):] + [0]
             if len(quoted) < note_budget:
-                # Room for more than the line it is agreeing with, so the group
-                # repeats it and then TURNS into the landing: the 2nd falling
-                # the step to the tonic (never a repeat of the same note, and
-                # never an arrival from nowhere).
                 pad = [1] * (note_budget - len(quoted))
                 quoted = quoted[:-1] + pad + [quoted[-1]] if len(quoted) > 1 else pad + [0]
             return _dedupe(quoted)[-note_budget:]
 
         if form == ANSWER_SETTLE or final_degree is None:
-            # The call stopped somewhere off the key (or on a pitch no degree
-            # can be read from), so there is nothing of the call's own line to
-            # pick up. Land the tonic from whichever side is closer to where it
-            # actually stopped: the 2nd falling to the 1st if the call ended
-            # above the tonic, the 7th rising to it if it ended below. Either
-            # way the last move is a step, which is what makes it an arrival.
             anchor = midi_to_hz(self.key.midi_for_degree(0, hz_to_midi(call.final_hz or 220.0)))
             line = [1, 0] if (call.final_hz or 0.0) > anchor else [6, 0]
             return _compress(line, note_budget)
 
         if final_degree == 6:
-            # A leaning 7th is the one ending that must RISE: walking it down
-            # would arrive at the tonic a major 7th below and stop sounding
-            # like the resolution the ear is already waiting for. The answer
-            # picks the leading tone up and steps the semitone home.
             return _compress([6, 0], note_budget)
 
-        # RESOLVE: pick the call's unfinished degree up, and walk it down to the
-        # tonic. A scale run from wherever it hung is the oldest and most
-        # legible answer in the tradition, and it adapts to any ending because
-        # it starts from the ending itself.
         line = list(range(int(final_degree), 0, -1)) + [0]
         if len(line) < 2:
             line = [1, 0]
         return _compress(line, note_budget)
 
-    # the whole answer
     def plan(self, call: Call, cadence: Cadence, start_s: float, room_s: float,
              form: str, span_s: float, level: float, reason: str) -> Optional[Answer]:
         cfg = self.cfg
-        # one landing note is a real answer ("yes") and it fits in less room
-        # than a phrase does, so it is measured against its own floor
         min_span = (cfg.min_note_s * 1.2) if form == ANSWER_SINGLE else cfg.min_answer_span_s
         if span_s < min_span:
             return None
 
-        # how many notes the room can actually hold: a note below about a third
-        # of a second stops reading as a note and starts reading as a trill
         note_budget = max(1, min(cfg.max_answer_notes, int(round(span_s / 0.32))))
         pattern = self.degree_pattern(cadence, form, call, note_budget)
         if not pattern:
             return None
 
-        # Where the answer's own tonic sits: relative to the call's ending, an
-        # interval below it (a responder answers from its own place, and its
-        # own place is under the leader), clamped into a band that a voice can
-        # actually sing, so neither a very low nor a very high call drags the
-        # answer out of the responder's register.
         below = cfg.echo_below_semitones if form == ANSWER_ECHO else cfg.resolve_below_semitones
         target_final = call.final_hz * (2.0 ** (-below / 12.0)) if call.final_hz > 0 else 220.0
         anchor_midi = self.key.midi_for_degree(0, hz_to_midi(target_final))
@@ -832,14 +557,11 @@ class Responder:
         notes = []
         for index, (pitch_deg, note_hz_, dur) in enumerate(zip(pattern, hz, durs)):
             notes.append(AnswerNote(0.0, dur, note_hz_, pitch_deg))
-        # place them on the answer's own clock
         cursor = 0.0
         for note in notes:
             note.start_s = cursor
             cursor += note.dur_s
 
-        # accents: the closing note of a cadence lands, and the entry of the
-        # answering voice is very slightly forward so it reads as an entrance
         notes[-1].accent = 10.0 ** (cfg.final_note_db / 20.0)
         if len(notes) > 2:
             notes[0].accent *= 1.03
@@ -848,15 +570,6 @@ class Responder:
         return Answer(start_s, call, cadence, form, take, notes, level, reason)
 
     def _realize(self, pattern: list[int], anchor_midi: float) -> Optional[list[float]]:
-        """Degrees to pitches: the last note is the anchor, the rest walk back to it.
-
-        Walking backwards (rather than forwards from the first note) is what
-        guarantees the answer LANDS where it was meant to land. Each earlier
-        note is then placed at the octave nearest the note after it, which is
-        the placement that keeps every interval in the line as small as it can
-        be: 5 falling to 2 to 1 (G4 D4 C4) is one small step down after another,
-        where anything cleverer about octaves turns it into a lurch.
-        """
         cfg = self.cfg
         midis = [0.0] * len(pattern)
         midis[-1] = anchor_midi
@@ -865,9 +578,6 @@ class Responder:
 
         span = max(midis) - min(midis)
         if span > cfg.line_max_span_semitones:
-            # the pattern wants more than an octave, which means the answer
-            # would stop sounding like one voice's phrase: pull the upper notes
-            # down an octave rather than let the line sprawl
             for i in range(len(midis) - 1, -1, -1):
                 if midis[i] - min(midis) > cfg.line_max_span_semitones:
                     midis[i] -= 12.0
@@ -885,17 +595,6 @@ class Responder:
         return [snap_to_grid(h, self.key.tuning_cents) for h in hz]
 
     def _enforce_register(self, hz: list[float], call: Call) -> list[float]:
-        """Keep the answer under the call, so it never doubles it in place.
-
-        The one failure that would sink the whole idea: an answer realised at
-        the call's own pitches in the call's own register does not sound like a
-        second voice answering, it sounds like the same voice doubled or
-        delayed. A responder answers from lower down, so if the realised line's
-        centre of gravity is not clearly under the call's, it is dropped an
-        octave - as far as the vocal band allows, and no further, since a very
-        low call has nowhere lower to go and the answer is simply sung above
-        it, which is also what a real group does with a low leader.
-        """
         if not hz or call.mean_hz <= 0:
             return hz
         for _ in range(3):
@@ -907,14 +606,6 @@ class Responder:
         return hz
 
     def _rhythm(self, call: Call, count: int, span_s: float) -> list[float]:
-        """The answer's rhythm: the call's own tail, with its landing extended.
-
-        The rhythm is the most audible proof that the second phrase is an
-        answer TO THIS CALL, so it is not invented: it is the durations Archer
-        just sang, as many of them as the answer has notes, with the closing
-        note stretched (a cadence lands and holds) and the whole thing scaled
-        to the room there actually is.
-        """
         cfg = self.cfg
         if count <= 1:
             return [span_s]
@@ -926,10 +617,6 @@ class Responder:
         weights = [max(take_from[i % len(take_from)], 0.08) for i in range(count - 1)]
         total_w = sum(weights)
 
-        # The closing note is the cadence's landing, so it is held: at least the
-        # call's own final note held longer, and at least its share of the span,
-        # but never so much of the span that the notes before it are crushed
-        # into blips.
         final = max(span_s * cfg.final_note_share,
                     min(tail[-1] * cfg.final_note_extend, span_s * cfg.final_note_max_share))
         final = float(np.clip(final, cfg.final_note_min_s, cfg.final_note_max_s))
@@ -937,22 +624,13 @@ class Responder:
         rest = max(span_s - final, cfg.min_note_s * (count - 1))
         durs = [max(cfg.min_note_s, rest * w / total_w) for w in weights]
         if sum(durs) > rest:
-            # the floor pushed the run over its own budget: keep the shape and
-            # bring it back inside, the floor holding where it has to
             factor = rest / sum(durs)
             durs = [max(cfg.min_note_s, d * factor) for d in durs]
-        # quantize to a 20 ms grid, then let the landing note take up whatever
-        # is left, so the answer's total length is exactly the length it was
-        # composed at and it lands where the plan said it would
         q = cfg.rhythm_quantum_s
         durs = [max(cfg.min_note_s, round(d / q) * q) for d in durs]
         final = max(cfg.min_note_s, span_s - sum(durs))
         return durs + [final]
 
-
-# Rough length of each loaded vocable take, in seconds, as measured from the
-# bank on this project's own samples. Used only to pick which word fits an
-# answer; the renderer reads the real take and its real length.
 _TAKE_LENGTHS = {
     "cold": 1.23, "moon": 1.20, "need": 1.30, "remember": 1.00, "snow": 1.12,
     "shell": 1.71, "voyage": 1.26, "ohoho": 2.23, "lalanana": 3.26,
@@ -960,22 +638,12 @@ _TAKE_LENGTHS = {
 }
 
 
-# 4. Composing the whole track
-
 def compose_answers(track: TrackAnalysis, cfg: CallResponseCfg,
                     tempo_bpm: float = 0.0, total_duration_s: float = 0.0,
                     brightness: Optional[dict[str, float]] = None,
                     available: Optional[Sequence[str]] = None,
                     lengths: Optional[dict[str, float]] = None,
                     log: bool = True) -> list[Answer]:
-    """Every answer the track earns, in order.
-
-    The room each answer gets is the real silence between this call and the
-    next one - the singer's own breathing space, measured - which is what makes
-    the responses land in the conversation's gaps instead of over the top of
-    it. The final call of a track is allowed to answer past the end of the
-    track, because the last answer is the one the listener is left with.
-    """
     calls = track.calls
     if not calls:
         return []
@@ -991,19 +659,14 @@ def compose_answers(track: TrackAnalysis, cfg: CallResponseCfg,
         next_start = calls[index + 1].start_s if index + 1 < len(calls) else None
         call_end = call.end_s + cfg.release_allowance_s
         if next_start is None:
-            # the last answer of the track: the room is whatever is left of the
-            # track, plus the render's own tail - it never gets cut off
             room = max(cfg.max_answer_span_s * 1.4,
                        (total_duration_s - call_end) if total_duration_s else 2.0)
         else:
             room = next_start - call_end
 
-        # A tight breathing space gets the answer in as early as the singer's
-        # own release allows, rather than a fixed entry that would leave the
-        # responder with nothing it can say.
         this_gap = min(gap, max(cfg.gap_min_s, room - cfg.min_answer_span_s - cfg.tail_guard_s))
         usable = room - this_gap - cfg.tail_guard_s
-        jitter = cfg.gap_jitter_s * math.sin(index * 2.399963)  # deterministic, no RNG
+        jitter = cfg.gap_jitter_s * math.sin(index * 2.399963)
         start_s = call_end + this_gap + jitter
         if usable < cfg.min_room_s:
             if log:
@@ -1029,10 +692,8 @@ def compose_answers(track: TrackAnalysis, cfg: CallResponseCfg,
             print(f"[call-response]   {answer.describe()}")
     return answers
 
-
 def _choose_form(call: Call, cadence: Cadence, usable_s: float,
                  cfg: CallResponseCfg) -> tuple[Optional[str], float]:
-    """Pick how much answer this much room can hold, and how long it should be."""
     if cadence.kind in (CADENCE_TONIC, CADENCE_WEAK_TONIC):
         base_form = ANSWER_ECHO
     elif cadence.kind == CADENCE_UNRESOLVED:
@@ -1040,7 +701,6 @@ def _choose_form(call: Call, cadence: Cadence, usable_s: float,
     else:
         base_form = ANSWER_RESOLVE
 
-    # how long the answer wants to be, before the room gets a say
     if usable_s >= cfg.room_long_s:
         span = cfg.long_call_share * call.span_s + cfg.long_extra_s
     elif usable_s >= cfg.room_medium_s:
@@ -1052,14 +712,10 @@ def _choose_form(call: Call, cadence: Cadence, usable_s: float,
     if usable_s < cfg.min_answer_span_s:
         return None, 0.0
     if span < cfg.min_answer_span_s or span < cfg.min_note_s * 1.5:
-        # not enough room for a phrase; a single landing note can still fit,
-        # and one note that lands the tonic is a real answer (that is the
-        # shortest response there is: "yes")
         if usable_s >= cfg.min_note_s * 1.2:
             return ANSWER_SINGLE, min(usable_s, max(cfg.short_span_s, cfg.min_note_s * 1.6))
         return None, 0.0
     return base_form, span
-
 
 def _reason_text(form: str, cadence: Cadence) -> str:
     if form == ANSWER_ECHO:
@@ -1070,9 +726,6 @@ def _reason_text(form: str, cadence: Cadence) -> str:
         return "a small space to answer in, so one note that lands the tonic"
     return f"the phrase hung on the {cadence.kind} cadence, so the answer walks it down to the tonic"
 
-
-# 5. Singing an answer: the renderer
-
 @dataclass
 class TakeData:
     name: str
@@ -1080,27 +733,7 @@ class TakeData:
     perf: Optional[dict]
     brightness: float = 0.5
 
-
 class AnswerRenderer:
-    """Turns composed answers into audio, in the answering voice.
-
-    The voice is the robot's own: one of the recorded vocable takes from the
-    neural bank (the same takes every other mode sings through), sung across
-    the whole answer by the WORLD vocoder rather than re-triggered per note.
-    That choice is the reason this mode can sound like a sung phrase at all: the
-    take's own formants, consonants and breath are kept frame by frame while
-    only its pitch is rewritten, so a word 1.2 seconds long is placed across an
-    answer 1.2 seconds long and its syllables land where the composed notes do,
-    the way a lyric sits over a melody. Nothing is time-stretched, nothing is
-    resampled, and the notes of the answer are not copies of the same sample.
-
-    The phrasing on top is what a singer does and a sampler does not: a scoop
-    into the first note, a portamento between notes, vibrato that fades in on
-    held notes, a slight settle at the end of the final note, and a level that
-    dips between notes so the phrase is heard as notes rather than as one
-    smeared word.
-    """
-
     def __init__(self, cfg: CallResponseCfg, sample_rate: int, synthesizer=None):
         self.cfg = cfg
         self.sr = int(sample_rate)
@@ -1108,7 +741,6 @@ class AnswerRenderer:
         self._takes: dict[str, TakeData] = {}
         self._reverb = None
 
-    # takes
     def _bank_bases(self) -> dict:
         bank = getattr(self.synth, "_neural_bank", None)
         return getattr(bank, "_bases", None) or {}
@@ -1157,13 +789,12 @@ class AnswerRenderer:
             from synthesis.melody_voice import take_f0
             register = take_f0(audio, self.sr)
             perf = world_voice.analyze_performance(audio, self.sr, register_hz=register)
-        except Exception as exc:  # pragma: no cover - WORLD is an optional path
+        except Exception as exc:  # pragma: no cover
             print(f"[call-response] WORLD analysis unavailable for '{key}' ({exc})")
         data = TakeData(key, audio, perf, brightness=float(self.brightness_map().get(key, 0.5)))
         self._takes[key] = data
         return data
 
-    # one answer
     def render_phrase(self, answer: Answer, voices: int = 1,
                       detune_spread_cents: float = 0.0, timing_jitter_ms: float = 0.0,
                       reverb_amount: float = 0.0) -> Optional[np.ndarray]:
@@ -1181,10 +812,6 @@ class AnswerRenderer:
         if audio is None or audio.size == 0:
             return None
 
-        # Normalise by LEVEL, not by peak: a take that opens softly (a word
-        # starting on a quiet consonant) would otherwise come out several dB
-        # under every other answer, so the answering voice would change
-        # loudness from phrase to phrase for no musical reason.
         loud = _sung_rms(audio, self.sr)
         target = self.cfg.answer_peak * 0.42 * float(np.clip(answer.level, 0.2, 1.6))
         if loud > 1e-6:
@@ -1219,12 +846,6 @@ class AnswerRenderer:
         return np.asarray(audio, dtype=np.float64) * gain
 
     def _sing_with_bank(self, answer: Answer, n_samples: int) -> Optional[np.ndarray]:
-        """Fallback for a machine without WORLD: the bank's own per-note renderer.
-
-        Not the version this mode is meant to sound like (each note re-says the
-        word rather than one word carrying the phrase), but it keeps the mode
-        working, in the right rhythm at the right pitches, on any install.
-        """
         if self.synth is None:
             return None
         from synthesis.harmony_engine import HarmonyDecision
@@ -1255,15 +876,6 @@ class AnswerRenderer:
 
     def _ensemble(self, audio: np.ndarray, answer: Answer, voices: int,
                   detune_spread_cents: float, timing_jitter_ms: float) -> np.ndarray:
-        """A texture picker's worth of extra voices on the same phrase.
-
-        Duet and Choir are real choices in the panel and this mode has to honour
-        them; the answer becomes a small group singing the same line, each voice
-        a few cents off centre and a few milliseconds behind, with the outer
-        voices quieter. The phrasing (the curve) is already in the audio, so the
-        extra voices are placed as whole samples, exactly like the bank's own
-        ensemble does for every other mode.
-        """
         spread = float(max(0.0, detune_spread_cents))
         jitter = int(max(0.0, timing_jitter_ms) * self.sr / 1000.0)
         base = audio.copy()
@@ -1281,16 +893,9 @@ class AnswerRenderer:
             mixed = mixed / peak * peaks
         return mixed.astype(np.float32)
 
-    # the whole track
     def render_track(self, answers: Sequence[Answer], total_samples: int,
                      voices: int = 1, detune_spread_cents: float = 0.0,
                      timing_jitter_ms: float = 0.0, reverb_amount: float = 0.0) -> np.ndarray:
-        """All the answers placed on the track's own clock.
-
-        Placement is by absolute sample position, so the timing the answers were
-        composed with (enter a beat after the call, land the cadence, stop
-        before the next call) is the timing that reaches the mix.
-        """
         tail = int(0.6 * self.sr)
         out = np.zeros(max(total_samples, 0) + tail, dtype=np.float32)
         for answer in answers:
@@ -1307,7 +912,6 @@ class AnswerRenderer:
             out[start:end] += phrase
         return out
 
-
 def _pitch_shift_cents(audio: np.ndarray, sr: int, cents: float) -> np.ndarray:
     if abs(cents) < 0.5:
         return np.asarray(audio, dtype=np.float64)
@@ -1318,14 +922,7 @@ def _pitch_shift_cents(audio: np.ndarray, sr: int, cents: float) -> np.ndarray:
     except Exception:
         return np.asarray(audio, dtype=np.float64)
 
-
 def _sung_rms(audio: np.ndarray, sr: int) -> float:
-    """RMS of the part of a finished phrase that is actually sounding.
-
-    The same measurement melody_voice.normalize_loudness uses (-26 dB below the
-    phrase's own loud frames), so this agrees with how the rest of the project
-    decides how loud a sung part is.
-    """
     audio = np.asarray(audio, dtype=np.float64)
     if audio.size < 64:
         return float(np.sqrt(np.mean(audio ** 2))) if audio.size else 0.0
@@ -1341,7 +938,6 @@ def _sung_rms(audio: np.ndarray, sr: int) -> float:
         return float(np.sqrt(np.mean(audio ** 2)))
     return float(np.sqrt(np.mean(sung ** 2)))
 
-
 def _time_shift(audio: np.ndarray, shift: int) -> np.ndarray:
     if shift == 0:
         return audio
@@ -1352,15 +948,7 @@ def _time_shift(audio: np.ndarray, shift: int) -> np.ndarray:
         out[:shift] = audio[-shift:]
     return out
 
-
 def _trim_silence(audio: np.ndarray, sr: int, floor_db: float = -42.0) -> np.ndarray:
-    """Drop the silence either end of a take, so its word starts where the answer does.
-
-    Measured need, not a guess: the phrase is placed by absolute sample
-    position, so a take that opens with a tenth of a second of room tone makes
-    every answer enter a tenth of a second late, which is exactly the amount
-    that turns a response into a late response.
-    """
     if audio.size < 64:
         return audio
     frame = max(64, int(0.01 * sr))
@@ -1380,17 +968,7 @@ def _trim_silence(audio: np.ndarray, sr: int, floor_db: float = -42.0) -> np.nda
         return audio
     return audio[start:end]
 
-
 def _phrase_pitch_curve(answer: Answer, n_samples: int, sr: int, cfg: CallResponseCfg) -> np.ndarray:
-    """The answer's pitch, sample by sample, the way a singer sings it.
-
-    Levels come from the composed notes; between them, a portamento (a singer
-    arrives at a new note, never jumps to it); the first note is entered with a
-    small scoop from below; held notes carry vibrato that fades in rather than
-    switching on; every note drifts a few cents so nothing is digitally flat;
-    and the final note settles slightly flat at the very end, which is how a
-    sung cadence actually finishes.
-    """
     n = max(2, int(n_samples))
     t = np.arange(n, dtype=np.float64) / sr
     level = np.empty(n, dtype=np.float64)
@@ -1408,8 +986,6 @@ def _phrase_pitch_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespon
     if n > 1:
         level[:int(round(notes[0].start_s * sr))] = notes[0].hz
 
-    # portamento: ease into each note over the glide time before it, so the
-    # new pitch arrives instead of cutting in
     glide = max(2, int(cfg.portamento_s * sr))
     for i, note in enumerate(notes[1:], start=1):
         boundary = int(round(note.start_s * sr))
@@ -1421,13 +997,11 @@ def _phrase_pitch_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespon
         if seg.size == 0:
             continue
         u = (seg - start) / max(1.0, float(boundary - start))
-        ease = 0.5 - 0.5 * np.cos(np.pi * u)      # raised cosine, fast then settled
+        ease = 0.5 - 0.5 * np.cos(np.pi * u)
         level[start:boundary] = previous + (note.hz - previous) * ease
 
     curve = level.copy()
 
-    # scoop: the first note is entered from below (a singer's onset, not a
-    # switch), only where the answer begins with a real note and not a drone
     first = notes[0]
     if first.dur_s >= 0.30 and first.scoop:
         scoop_len = min(int(cfg.scoop_s * sr), n)
@@ -1436,7 +1010,6 @@ def _phrase_pitch_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespon
             ease = 0.5 - 0.5 * np.cos(np.pi * u)
             curve[:scoop_len] *= (1.0 + (cfg.scoop_cents / 1200.0) * (1.0 - ease))
 
-    # vibrato and drift, per note
     for i, note in enumerate(notes):
         a = int(round(note.start_s * sr))
         b = n if i == len(notes) - 1 else int(round((note.start_s + note.dur_s) * sr))
@@ -1455,7 +1028,6 @@ def _phrase_pitch_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespon
         drift = cfg.drift_depth_cents * np.sin(2 * np.pi * cfg.drift_rate_hz * seg_t + i * 1.7)
         curve[a:b] *= np.exp2((vib + drift) / 1200.0)
 
-    # the settle at the end of the final note
     fall = min(int(cfg.release_fall_s * sr), n)
     if fall > 2 and answer.notes[-1].dur_s > 0.25:
         u = np.linspace(0.0, 1.0, fall)
@@ -1463,9 +1035,7 @@ def _phrase_pitch_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespon
 
     return np.clip(curve, 55.0, 2000.0)
 
-
 def _phrase_gain_curve(answer: Answer, n_samples: int, sr: int, cfg: CallResponseCfg) -> np.ndarray:
-    """The answer's loudness, sample by sample: notes, not one smeared word."""
     n = max(2, int(n_samples))
     gain = np.ones(n, dtype=np.float64)
     notes = answer.notes
@@ -1481,8 +1051,6 @@ def _phrase_gain_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespons
             if attack > 1:
                 gain[a:a + attack] *= np.linspace(0.65, 1.0, attack)
 
-    # a small dip at every note boundary inside the phrase: this is the
-    # articulation that lets a listener count the notes of the answer
     for i, note in enumerate(notes[1:], start=1):
         boundary = int(round(note.start_s * sr))
         half = max(2, int(cfg.note_dip_s * sr / 2))
@@ -1493,19 +1061,16 @@ def _phrase_gain_curve(answer: Answer, n_samples: int, sr: int, cfg: CallRespons
         shaft = np.sin(np.pi * u)
         gain[lo:hi] *= 1.0 - cfg.note_dip * shaft
 
-    # the cadence swells into its landing note
     if len(notes) > 1:
         last_start = int(round(notes[-1].start_s * sr))
         approach = max(0, last_start - int(0.18 * sr))
         if last_start - approach > 4:
             gain[approach:last_start] *= np.linspace(0.94, 1.0, last_start - approach)
 
-    # release, so the phrase ends rather than stops
     rel = min(int(cfg.phrase_release_s * sr), n // 2)
     if rel > 2:
         gain[-rel:] *= np.linspace(1.0, 0.0, rel)
     return gain
-
 
 def render_call_response(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
                          frame_hop_s: float, sample_rate: int, total_samples: int,
@@ -1514,12 +1079,6 @@ def render_call_response(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
                          voices: int = 1, detune_spread_cents: float = 0.0,
                          timing_jitter_ms: float = 0.0, reverb_amount: float = 0.0,
                          log: bool = True) -> tuple[np.ndarray, list[Answer], TrackAnalysis]:
-    """The whole offline mode: analyse, compose, sing, and place.
-
-    Returns the robot's part for this track on its own (one channel, the same
-    shape every other mode's offline part has), plus what it decided, so the
-    caller can refuse the render accurately when there was nothing to answer.
-    """
     track = analyze_track(times, pitch, rms, frame_hop_s, cfg,
                           audio=audio, sr=sample_rate,
                           frame_size=int(round(frame_hop_s * sample_rate)))
@@ -1539,22 +1098,7 @@ def render_call_response(times: np.ndarray, pitch: np.ndarray, rms: np.ndarray,
                                  timing_jitter_ms=timing_jitter_ms, reverb_amount=reverb_amount)
     return part, answers, track
 
-
-# 6. The live path: the same rules, without a future
-
 class LiveCallResponder:
-    """Call and response one frame at a time, for the microphone.
-
-    The offline engine above can see the whole track, so it knows exactly how
-    much room the singer left before the next phrase. A live engine cannot, and
-    that single missing fact changes the design: it never quotes the call's
-    opening (a long answer it might have to abandon), it answers conservatively,
-    and if the singer comes back in before the answer has finished, it drops the
-    notes it has not reached instead of singing over them. Everything else is
-    the same machinery: the same key, the same cadence reading, the same
-    stepwise arrival on the tonic.
-    """
-
     def __init__(self, cfg: Optional[CallResponseCfg] = None):
         self.cfg = cfg or CallResponseCfg()
         self._phrase: list[CallNote] = []
@@ -1568,21 +1112,11 @@ class LiveCallResponder:
         self._last_take: Optional[str] = None
         self._responder: Optional[Responder] = None
 
-    # input
     def push(self, now_s: float, hz: Optional[float], beat_s: float = 0.5) -> None:
-        """One frame of the live pitch stream.
-
-        Everything this class knows arrives here: a pitch when the singer is
-        being tracked, None when they are not. The two decisions that matter -
-        "that phrase just ended" and "the singer is back, so stop answering" -
-        are both made against the clock, which is all a live engine has.
-        """
         if hz and hz > 0:
             if self._last_voiced_s is None:
                 self._phrase = []
             elif now_s - self._last_voiced_s > 0.30:
-                # a real breath inside what the tracker reported as one phrase:
-                # that is two calls, and the first one is already answered
                 self._close_phrase(now_s, beat_s)
             self._phrase.append(CallNote(now_s - 0.02, now_s, float(hz), 0.0))
             self._last_voiced_s = now_s
@@ -1591,10 +1125,6 @@ class LiveCallResponder:
             if self._last_voiced_s is not None and (now_s - self._last_voiced_s) > self.cfg.phrase_gap_s:
                 self._close_phrase(now_s, beat_s)
                 self._last_voiced_s = None
-            # NOTE: the schedule is NOT trimmed here. Silence is
-            # what the answer is sung into, so treating it as "the singer is
-            # back" would cancel every answer in its own lead-in. Only a voiced
-            # frame means the singer returned early; see the branch above.
 
     def _close_phrase(self, now_s: float, beat_s: float) -> None:
         notes = self._coalesce(self._phrase)
@@ -1612,11 +1142,6 @@ class LiveCallResponder:
 
         cadence = read_cadence(call, self._key)
         gap = float(np.clip(self.cfg.gap_beats * beat_s, self.cfg.gap_min_s, self.cfg.gap_max_s))
-        # No lookahead, so the answer is planned against a conservative room: a
-        # short phrase that resolves. The single-note form is never used here
-        # (too little to hear as an answer from where the singer is standing),
-        # and the long quote-and-resolve form is never used either, because
-        # quoting a call needs room the live engine cannot promise.
         usable = min(self.cfg.room_medium_s, self.cfg.max_answer_span_s)
         form, span = _choose_form(call, cadence, usable, self.cfg)
         if form in (ANSWER_SINGLE, ANSWER_ECHO):
@@ -1636,13 +1161,6 @@ class LiveCallResponder:
         self._schedule_reason = answer.reason
 
     def _trim_schedule(self, now_s: float) -> None:
-        """Drop the part of the answer the singer has just sung over.
-
-        Two cases, and they are different: if the answer has not begun yet the
-        whole thing goes (a reply is never worth interrupting the person you
-        are replying to), and if it is already sounding, the note being sung
-        finishes and the notes after it are dropped.
-        """
         if not self._schedule:
             return
         elapsed = now_s - self._schedule_start_s
@@ -1658,7 +1176,6 @@ class LiveCallResponder:
         self._schedule = kept
 
     def _coalesce(self, notes: list[CallNote]) -> list[CallNote]:
-        """The live pitch stream is one reading per frame; group it into notes."""
         out: list[CallNote] = []
         for note in notes:
             if out and abs(1200.0 * math.log2(note.hz / out[-1].hz)) < 70.0:
@@ -1673,20 +1190,12 @@ class LiveCallResponder:
                 merged.append(note)
         return merged
 
-    # output
     def step(self, now_s: float, hz: Optional[float], beat_s: float = 0.5
              ) -> tuple[Optional[float], float, str]:
-        """One frame in, one sounding note out: push this reading, then answer."""
         self.push(now_s, hz, beat_s)
         return self.current(now_s)
 
     def current(self, now_s: float) -> tuple[Optional[float], float, str]:
-        """(pitch, remaining duration in seconds, what to say about it).
-
-        The text is the panel's own explanation line, so it says what the mode
-        is doing right now rather than what it is called: listening to a phrase,
-        answering it, or waiting for one.
-        """
         if not self._schedule:
             if self._last_voiced_s is not None:
                 return None, 0.0, ("Listening to this phrase. It answers after the pause, "

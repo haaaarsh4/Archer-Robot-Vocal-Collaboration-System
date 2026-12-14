@@ -1,23 +1,29 @@
 import numpy as np
-import aubio
 from loguru import logger
 from config.config_loader import get_config
 import librosa
 
 try:
-    import soxr  # noqa: F401, if present, librosa.resample can use the higher-quality soxr backend
+    import aubio
+except Exception as _aubio_error:
+    aubio = None
+    _AUBIO_ERROR = _aubio_error
+else:
+    _AUBIO_ERROR = None
+
+try:
+    import soxr  # noqa: F401
     _HAS_SOXR = True
 except ImportError:
     _HAS_SOXR = False
-
 
 _RMVPE_MODEL_CACHE: dict = {}
 
 
 class _RMVPEStream:
     TARGET_SR = 16000
-    HOP_SAMPLES_16K = 160   # RMVPE's native 10ms hop at 16kHz
-    MIN_CONTEXT_HOPS = 32   # DeepUnet's 2**5 time-downsampling needs >= this many hops of context
+    HOP_SAMPLES_16K = 160
+    MIN_CONTEXT_HOPS = 32
 
     def __init__(self, model, source_sample_rate: int, context_seconds: float = 1.0,
                  voicing_threshold: float = 0.03, infer_stride_hops: int = 1):
@@ -52,11 +58,11 @@ class _RMVPEStream:
             self._raw_buffer = self._raw_buffer[-self._context_samples_raw:]
 
         if len(self._raw_buffer) < self._min_raw_needed:
-            return None, 0.0, False  # not enough audio yet for a meaningful window
+            return None, 0.0, False
 
         self._pushes_since_infer += 1
         if self._pushes_since_infer < self._infer_stride_hops and self._last_hz is not None:
-            return self._last_hz, self._last_conf, False  # cached echo, not a new inference
+            return self._last_hz, self._last_conf, False
         self._pushes_since_infer = 0
 
         if self._source_sr != self.TARGET_SR:
@@ -78,9 +84,7 @@ class _RMVPEStream:
         self._last_conf = conf
         return self._last_hz, conf, True
 
-
 class PitchDetector:
-
     HOP_SIZE = 512
     BUF_SIZE = 2048
 
@@ -118,6 +122,15 @@ class PitchDetector:
         )
 
     def _build_pitch_object(self):
+        if aubio is None:
+            if not getattr(self, "_warned_no_aubio", False):
+                self._warned_no_aubio = True
+                logger.warning(
+                    f"aubio is not available ({_AUBIO_ERROR}). Using the built-in "
+                    "YIN estimator for pitch detection; results stay in Hz with a "
+                    "0-1 confidence, the same as aubio."
+                )
+            return None
         aubio_method = self._pitch_method if self._pitch_method in ("yin", "yinfft") else "yin"
         pitch_o = aubio.pitch(aubio_method, self.BUF_SIZE, self.HOP_SIZE, self.sample_rate)
         pitch_o.set_unit("Hz")
@@ -125,10 +138,63 @@ class PitchDetector:
         pitch_o.set_tolerance(self._tolerance)
         return pitch_o
 
+    def _yin_estimate(self, samples: np.ndarray) -> tuple:
+        x = np.asarray(samples, dtype=np.float64).reshape(-1)
+        window = len(x) // 2
+        if window < int(self.sample_rate / self.min_freq) + 1:
+            return 0.0, 0.0
+        tau_max = min(window - 1, int(self.sample_rate / self.min_freq))
+        if tau_max < max(2, int(self.sample_rate / self.max_freq)):
+            return 0.0, 0.0
+
+        head = x[:window]
+        segment = x[:window + tau_max]
+        r = np.correlate(segment, head, mode="valid")[:tau_max + 1]
+        energy = np.concatenate(([0.0], np.cumsum(segment ** 2)))
+        e_head = energy[window]
+        e_shift = energy[window:window + tau_max + 1] - energy[0:tau_max + 1]
+
+        difference = np.maximum(e_head + e_shift - 2.0 * r, 0.0)
+        difference[0] = 0.0
+
+        cumulative = np.cumsum(difference[1:])
+        cumulative[cumulative == 0] = 1e-12
+        cmnd = np.ones_like(difference)
+        cmnd[1:] = difference[1:] * np.arange(1, len(difference)) / cumulative
+
+        tau_min = max(1, int(self.sample_rate / self.max_freq))
+        region = cmnd[tau_min:] if tau_min < len(cmnd) else cmnd
+        if len(region) == 0:
+            return 0.0, 0.0
+        below = np.flatnonzero(region < self._tolerance)
+        if len(below):
+            tau = tau_min + int(below[0])
+        else:
+            deepest = float(region.min())
+            close = np.flatnonzero(region <= deepest * 1.25)
+            tau = tau_min + int(close[0] if len(close) else int(np.argmin(region)))
+        while tau + 1 < len(cmnd) and cmnd[tau + 1] < cmnd[tau]:
+            tau += 1
+
+        if 0 < tau < len(cmnd) - 1:
+            left, middle, right = cmnd[tau - 1], cmnd[tau], cmnd[tau + 1]
+            denominator = 2.0 * (2.0 * middle - right - left)
+            if denominator != 0.0:
+                tau = tau + (right - left) / denominator
+        tau = float(tau)
+        if tau <= 0.0:
+            return 0.0, 0.0
+
+        confidence = float(np.clip(1.0 - cmnd[min(int(round(tau)), len(cmnd) - 1)], 0.0, 1.0))
+        hz = float(self.sample_rate / tau)
+        if not np.isfinite(hz):
+            return 0.0, 0.0
+        return hz, confidence
+
     def _load_rmvpe(self):
         if self._rmvpe_stream is not None:
             return
-        from analysis.rmvpe_detector import RMVPEModel  # heavy import (torch), kept lazy
+        from analysis.rmvpe_detector import RMVPEModel
 
         model_path = self._rmvpe_cfg.get("model_path", "assets/rmvpe/rmvpe.pt")
         device = self._rmvpe_cfg.get("device", "cpu")
@@ -188,7 +254,7 @@ class PitchDetector:
 
         previous = self._pitch_method
         if method == "rmvpe":
-            self._load_rmvpe()  # sets self._pitch_method itself; falls back to "yin" on failure
+            self._load_rmvpe()
             if self._rmvpe_stream is not None:
                 self._pitch_method = "rmvpe"
         else:
@@ -212,12 +278,17 @@ class PitchDetector:
     def _detect_aubio(self, frame: np.ndarray) -> tuple:
         samples = np.concatenate([self._leftovers, frame.astype(np.float32)])
 
-        candidates: list[tuple[float, float]] = []  # (hz, confidence) for every in-range hop this call
+        candidates: list[tuple[float, float]] = []
         i = 0
         while i + self.HOP_SIZE <= len(samples):
             hop  = samples[i:i + self.HOP_SIZE]
-            hz   = float(self._pitch_o(hop)[0])
-            conf = float(self._pitch_o.get_confidence())
+            if self._pitch_o is not None:
+                hz   = float(self._pitch_o(hop)[0])
+                conf = float(self._pitch_o.get_confidence())
+            else:
+                end = i + self.HOP_SIZE
+                context = samples[max(0, end - self.BUF_SIZE):end]
+                hz, conf = self._yin_estimate(context)
             i   += self.HOP_SIZE
             if self.min_freq <= hz <= self.max_freq and conf >= self.confidence_threshold:
                 candidates.append((hz, conf))
@@ -226,8 +297,6 @@ class PitchDetector:
         if not candidates:
             return None, 0.0
 
-        # Actually pick the highest-confidence candidate from this batch,
-        # not just whichever one happened to be processed last.
         best_hz, best_conf = max(candidates, key=lambda c: c[1])
 
         smoothed_hz = self._smooth(best_hz)
@@ -237,7 +306,7 @@ class PitchDetector:
         hz, conf, is_new = self._rmvpe_stream.push(frame)
 
         self._rmvpe_debug_counter += 1
-        if self._rmvpe_debug_counter % 20 == 0:  # ~4x/sec at 512-sample hops @44.1kHz, enough to see real numbers, not enough to flood the log
+        if self._rmvpe_debug_counter % 20 == 0:
             logger.debug(
                 f"[rmvpe raw] hz={hz if hz else 0:.1f} conf={conf:.3f} is_new={is_new} "
                 f"(gate: conf>={self._rmvpe_confidence_threshold}, hz in [{self.min_freq:.0f},{self.max_freq:.0f}])"
@@ -247,14 +316,6 @@ class PitchDetector:
             return None, conf
 
         if not is_new:
-            # Cache echo of the last real inference, _smooth() already
-            # made its decision about this exact reading the moment it
-            # first arrived. Re-running it through _smooth() here would
-            # let one noisy measurement "confirm" a pending jump against
-            # an identical copy of itself, which isn't confirmation at
-            # all, it defeated the entire point of requiring two
-            # independent readings to agree before accepting a big jump.
-            # Just keep repeating whatever's already been committed.
             return self._last_stable_hz, conf
 
         smoothed_hz = self._smooth(hz)
@@ -267,13 +328,10 @@ class PitchDetector:
                 if self._pending_jump_hz is not None:
                     confirm_diff = abs(1200.0 * np.log2(hz / self._pending_jump_hz))
                     if confirm_diff <= self._jump_tolerance_cents:
-                        # Two consecutive frames agree on the new pitch, commit it.
                         self._history = [self._pending_jump_hz, hz]
                         self._last_stable_hz = hz
                         self._pending_jump_hz = None
                         return hz
-                # Not confirmed (or contradicts a still-pending candidate).
-                # Hold the old stable pitch and wait one more frame.
                 self._pending_jump_hz = hz
                 return self._last_stable_hz
             else:

@@ -1,17 +1,3 @@
-"""Read lead sheets (MusicXML) into the small symbolic form MySong trains on.
-
-The training corpus is OpenEWLD (a public-domain subset of Wikifonia, the same
-kind of source MySong used).  Only three things are needed from each score:
-
-* a monophonic melody, with note onsets and durations in quarter notes;
-* the chord symbols, as spans of time;
-* the key and the meter.
-
-``music21`` does the MusicXML decoding.  Everything after that is plain
-dataclasses so the rest of the package does not depend on music21 -- a trained
-model can be used on a machine that only has numpy.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -40,9 +26,9 @@ DEFAULT_CACHE = Path("data/mysong/corpus.jsonl")
 
 @dataclass
 class NoteEvent:
-    onset: float          # quarter notes from the start of the score
-    duration: float       # quarter notes
-    pitch: int            # MIDI note number
+    onset: float
+    duration: float
+    pitch: int
     velocity: int = 80
 
     @property
@@ -53,7 +39,6 @@ class NoteEvent:
     def pc(self) -> int:
         return self.pitch % 12
 
-
 @dataclass
 class ChordSpan:
     onset: float
@@ -63,7 +48,6 @@ class ChordSpan:
     @property
     def end(self) -> float:
         return self.onset + self.duration
-
 
 @dataclass
 class Song:
@@ -78,7 +62,6 @@ class Song:
     source: str = ""
     errors: list[str] = field(default_factory=list)
 
-    # -- convenience ----------------------------------------------------- #
     @property
     def duration(self) -> float:
         if not self.notes:
@@ -115,7 +98,6 @@ class Song:
         )
 
     def in_tonic_relative(self) -> "Song":
-        """Transpose so the tonic is C, keeping the mode separate."""
         return self.transposed((-self.key.tonic) % 12)
 
     def to_dict(self) -> dict:
@@ -151,15 +133,9 @@ class Song:
             errors=list(payload.get("errors", [])),
         )
 
-
-# #
-# MusicXML -> Song
-# #
-
 def _slug(text: str) -> str:
     slug = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
     return slug[:80] or "song"
-
 
 def _time_signature(flat) -> tuple[str, float]:
     from music21 import meter
@@ -169,24 +145,16 @@ def _time_signature(flat) -> tuple[str, float]:
         return "4/4", 4.0
     numerator = int(signature.numerator)
     denominator = int(signature.denominator)
-    beats_per_bar = numerator * 4.0 / denominator  # in quarter notes
+    beats_per_bar = numerator * 4.0 / denominator
     return f"{numerator}/{denominator}", beats_per_bar
 
-
 def _melody_part(score):
-    """The part carrying the tune.
-
-    OpenEWLD scores are monophonic, but a few contain an empty second staff.
-    Picking the part with the most notes is robust to both.
-    """
     parts = list(score.parts)
     if not parts:
         return score
     return max(parts, key=lambda part: len(part.flatten().notes))
 
-
 def _merge_tied_notes(flat) -> list[NoteEvent]:
-    """Flatten a part into monophonic note events, joining tied notes."""
     from music21 import note as m21note
 
     raw = [n for n in flat.notes if isinstance(n, m21note.Note)]
@@ -209,10 +177,8 @@ def _merge_tied_notes(flat) -> list[NoteEvent]:
             if previous.pitch == midi and abs(previous.end - onset) < 1e-3:
                 previous.duration += duration
                 continue
-        # A note that starts a tie is merged when its continuation arrives.
         events.append(NoteEvent(onset, duration, midi, velocity))
     return events
-
 
 def _chord_spans(flat, end: float) -> list[ChordSpan]:
     from music21 import harmony
@@ -229,8 +195,6 @@ def _chord_spans(flat, end: float) -> list[ChordSpan]:
             kind = str(symbol.chordKind or "")
             quality = MUSIC21_KIND_TO_QUALITY.get(kind)
             if quality is None:
-                # Unknown kind: keep the root and treat it as a major triad
-                # rather than dropping a harmony the melody still needs.
                 quality = "maj"
             bass = symbol.bass()
             bass_pc = int(bass.pitchClass) if bass is not None else None
@@ -243,7 +207,6 @@ def _chord_spans(flat, end: float) -> list[ChordSpan]:
     if not cleaned:
         return spans
 
-    # Collapse duplicate symbols at the same offset (last wins).
     merged: list[tuple[float, Chord]] = []
     for offset, chord in cleaned:
         if chord is None:
@@ -255,7 +218,6 @@ def _chord_spans(flat, end: float) -> list[ChordSpan]:
 
     first_offset = merged[0][0]
     if first_offset > 0:
-        # A pickup: the first chord governs the notes before it.
         merged.insert(0, (0.0, merged[0][1]))
 
     for index, (offset, chord) in enumerate(merged):
@@ -263,22 +225,18 @@ def _chord_spans(flat, end: float) -> list[ChordSpan]:
         duration = stop - offset
         if duration <= 1e-6:
             continue
-        # Do not emit trailing silence after the melody has ended.
         if offset >= end:
             break
         spans.append(ChordSpan(offset, min(duration, end - offset), chord))
     return spans
 
-
 def _chroma_for_key(song_notes: Sequence[NoteEvent], spans: Sequence[ChordSpan],
                     beats_per_bar: float) -> np.ndarray:
-    """A key-finding chroma: chord tones dominate, the tune refines it."""
     chroma = np.zeros(12, dtype=np.float64)
     for span in spans:
         weight = span.duration
         for pc in span.chord.pitch_classes():
             chroma[pc] += weight
-        # Root emphasis helps the profile lock onto the tonic.
         chroma[span.chord.root] += 0.35 * weight
     if spans:
         chroma[spans[-1].chord.root] += 3.0
@@ -286,21 +244,11 @@ def _chroma_for_key(song_notes: Sequence[NoteEvent], spans: Sequence[ChordSpan],
         chroma[item.pc] += 0.45 * item.duration * metric_weight(item.onset, beats_per_bar)
     return chroma
 
-
 def estimate_key_from_events(
     notes: Sequence[NoteEvent],
     spans: Sequence[ChordSpan],
     beats_per_bar: float = 4.0,
 ) -> Key:
-    """Choose the tonic and mode that best explain a whole lead sheet.
-
-    Krumhansl-Schmuckler on a chord-tone chroma gets the key signature right
-    most of the time, but relative major/minor pairs share a signature and the
-    two are *not* interchangeable for a transposition-invariant chord model.
-    The extra terms below break that tie: a final tonic chord, a first tonic
-    chord, and how many chord tones lie inside each candidate scale.  On
-    OpenEWLD the final chord is the tonic in 450 of 502 songs.
-    """
     chroma = _chroma_for_key(notes, spans, beats_per_bar)
     melody = np.zeros(12, dtype=np.float64)
     for item in notes:
@@ -334,9 +282,7 @@ def estimate_key_from_events(
                 best, best_score = key, score
     return best
 
-
 def _quality_filter(spans: Sequence[ChordSpan]) -> list[ChordSpan]:
-    """Keep spans whose symbol we can render; drop nonsense durations."""
     out = []
     for span in spans:
         if span.duration <= 1e-6:
@@ -344,15 +290,7 @@ def _quality_filter(spans: Sequence[ChordSpan]) -> list[ChordSpan]:
         out.append(span)
     return out
 
-
 def parse_musicxml(path: str | Path, *, song_id: str | None = None) -> Song:
-    """Parse one MusicXML/MXL lead sheet.
-
-    Raises ``ValueError`` if the file has no usable melody or harmony.  A score
-    with a bad key signature is still returned, with the key inferred from the
-    harmony instead; that is common in Wikifonia and is why we do not trust the
-    signature alone.
-    """
     import warnings
 
     from music21 import converter
@@ -373,7 +311,6 @@ def parse_musicxml(path: str | Path, *, song_id: str | None = None) -> Song:
 
     spans = _quality_filter(_chord_spans(part, max(end, notes[-1].end)))
     if not spans:
-        # A few scores put the harmony on a separate (empty-melody) staff.
         spans = _quality_filter(_chord_spans(score.flatten(), max(end, notes[-1].end)))
     if not spans:
         raise ValueError(f"{path.name}: no chord symbols")
@@ -417,17 +354,11 @@ def parse_musicxml(path: str | Path, *, song_id: str | None = None) -> Song:
         errors=errors,
     )
 
-
-# #
-# Corpus handling
-# #
-
 def find_scores(root: str | Path = DEFAULT_CORPUS) -> list[Path]:
     root = Path(root)
     if not root.exists():
         return []
     return sorted(root.glob("dataset/*/*/*.mxl")) + sorted(root.glob("dataset/*/*/*.musicxml"))
-
 
 def build_corpus(
     root: str | Path = DEFAULT_CORPUS,
@@ -436,11 +367,6 @@ def build_corpus(
     limit: int = 0,
     verbose: bool = True,
 ) -> tuple[list[Song], list[tuple[str, str]]]:
-    """Parse every score under ``root`` and write a JSONL cache.
-
-    Returns ``(songs, failures)``.  Parsing is idempotent; a cache can be
-    reused by :func:`load_corpus`.
-    """
     paths = find_scores(root)
     if limit:
         paths = paths[:limit]
@@ -450,7 +376,7 @@ def build_corpus(
     for index, path in enumerate(paths, 1):
         try:
             song = parse_musicxml(path)
-        except Exception as exc:  # noqa: BLE001 - a corpus build reports, never crashes
+        except Exception as exc:  # noqa: BLE001
             failures.append((str(path), f"{type(exc).__name__}: {exc}"))
             continue
         if song.song_id in seen_ids:
@@ -468,7 +394,6 @@ def build_corpus(
         print(f"wrote {len(songs)} songs to {cache} ({len(failures)} failed)")
     return songs, failures
 
-
 def load_corpus(cache: str | Path = DEFAULT_CACHE) -> list[Song]:
     path = Path(cache)
     if not path.exists():
@@ -483,9 +408,7 @@ def load_corpus(cache: str | Path = DEFAULT_CACHE) -> list[Song]:
                 songs.append(Song.from_dict(json.loads(line)))
     return songs
 
-
 def corpus_stats(songs: Sequence[Song]) -> dict:
-    """Summary used by the CLI and by the docs."""
     if not songs:
         return {"songs": 0}
     chord_counts: dict[str, int] = {}
@@ -518,17 +441,7 @@ def corpus_stats(songs: Sequence[Song]) -> dict:
         "mean_chord_quarters": round(total_quarters / max(total_chords, 1), 2),
     }
 
-
 def melody_signature(song: Song, notes: int = 12) -> tuple | None:
-    """A transposition-invariant fingerprint of a lead-sheet melody.
-
-    Two archives of the same Wikifonia score often disagree on title spelling
-    and composer formatting while carrying the same tune.  A hash of the first
-    notes, expressed as intervals from the first pitch, catches those duplicates
-    without matching unrelated songs.  On OpenEWLD it finds 449 of the 502
-    scores inside the AutoHarmonizer archive, including 40 of the 44 test
-    songs that a title-only deduplication missed.
-    """
     ordered = sorted(song.notes, key=lambda note: note.onset)[: max(6, int(notes))]
     if len(ordered) < 6:
         return None
@@ -542,11 +455,9 @@ def melody_signature(song: Song, notes: int = 12) -> tuple | None:
         for note in ordered
     )
 
-
 def _group_key(song: Song) -> str:
     composer = (song.composer or "unknown").strip().lower()
     return composer
-
 
 def split_corpus(
     songs: Sequence[Song],
@@ -554,12 +465,6 @@ def split_corpus(
     ratios: tuple[float, float, float] = (0.8, 0.1, 0.1),
     seed: int = 0,
 ) -> dict[str, list[Song]]:
-    """Composer-disjoint train/dev/test split.
-
-    A single composer with a large catalogue would otherwise leak the same
-    harmonic habits into both sides of the split; groups larger than 8% of the
-    corpus are split by song id instead.
-    """
     groups: dict[str, list[Song]] = {}
     for song in songs:
         groups.setdefault(_group_key(song), []).append(song)
@@ -590,12 +495,9 @@ def split_corpus(
         buckets[bucket].extend(members)
     return {"train": buckets[0], "dev": buckets[1], "test": buckets[2]}
 
-
 def chord_change_rate(song: Song) -> float:
-    """Chords per bar, a simple measure of harmonic density."""
     bars = max(song.duration / song.beats_per_bar, 1e-6)
     return len(song.chords) / bars
-
 
 def span_melody_chroma(
     song: Song,
@@ -605,12 +507,6 @@ def span_melody_chroma(
     sigma_semitones: float = 0.45,
     metric: bool = True,
 ) -> np.ndarray:
-    """Duration-weighted pitch-class histogram of the melody over ``span``.
-
-    With ``soft=True`` each note contributes a Gaussian in cents rather than
-    landing entirely in one bin.  The decoder uses the soft form; training uses
-    the same accumulation so the learned distributions match inference.
-    """
     chroma = np.zeros(12, dtype=np.float64)
     for item in song.notes:
         overlap = min(item.end, span.end) - max(item.onset, span.onset)
@@ -620,7 +516,6 @@ def span_melody_chroma(
         if metric:
             weight *= metric_weight(item.onset, song.beats_per_bar)
         if soft:
-            # Gaussian on the pitch-class circle (wrapped, so B and C mix).
             for pc in range(12):
                 delta = (item.pitch - pc) % 12
                 delta = min(delta, 12 - delta)

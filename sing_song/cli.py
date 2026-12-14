@@ -1,16 +1,3 @@
-"""Command line entry point for the in-repo SingSong pipeline.
-
-Examples::
-
-    python -m sing_song.cli status
-    python -m sing_song.cli prepare-codec
-    python -m sing_song.cli prepare --separate --limit 20
-    python -m sing_song.cli train-codec --audio data/singsong/codec_audio
-    python -m sing_song.cli train-kmeans
-    python -m sing_song.cli train-stage12 --steps 200000 --batch-size 8 --grad-accum 64
-    python -m sing_song.cli train-fine --steps 200000 --batch-size 1 --grad-accum 512
-    python -m sing_song.cli render --input vocal.wav --out renders/
-"""
 from __future__ import annotations
 
 import argparse
@@ -32,12 +19,10 @@ def _load(path: str | None) -> SingSongConfig:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     return load_sing_song_config(raw)
 
-
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = _load(args.config)
     print(json.dumps(cfg.status(), indent=2))
     return 0 if cfg.ready else 2
-
 
 def cmd_prepare_codec(args: argparse.Namespace) -> int:
     from .data import write_codec_corpus
@@ -50,7 +35,6 @@ def cmd_prepare_codec(args: argparse.Namespace) -> int:
     for warning in result["warnings"]:
         print(f"[singsong] warning: {warning}", file=sys.stderr)
     return 0
-
 
 def cmd_prepare(args: argparse.Namespace) -> int:
     from .codec import load_codec
@@ -71,7 +55,6 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     print(json.dumps(manifest, indent=2))
     return 0
 
-
 def cmd_train_codec(args: argparse.Namespace) -> int:
     from .codec_training import CodecTrainConfig, train_codec
 
@@ -89,7 +72,6 @@ def cmd_train_codec(args: argparse.Namespace) -> int:
     print(json.dumps(result, indent=2))
     return 0
 
-
 def cmd_train_kmeans(args: argparse.Namespace) -> int:
     from .semantic_training import train_semantic_kmeans
 
@@ -99,7 +81,6 @@ def cmd_train_kmeans(args: argparse.Namespace) -> int:
     )
     print(f"[singsong] semantic k-means written to {path}")
     return 0
-
 
 def _train_cfg(args: argparse.Namespace, cfg: SingSongConfig) -> TrainConfig:
     base = TrainConfig(
@@ -115,7 +96,6 @@ def _train_cfg(args: argparse.Namespace, cfg: SingSongConfig) -> TrainConfig:
     )
     return base
 
-
 def cmd_train_stage12(args: argparse.Namespace) -> int:
     from .training import train_stage12
 
@@ -124,7 +104,6 @@ def cmd_train_stage12(args: argparse.Namespace) -> int:
     print(json.dumps(result, indent=2))
     return 0
 
-
 def cmd_train_fine(args: argparse.Namespace) -> int:
     from .training import train_fine
 
@@ -132,7 +111,6 @@ def cmd_train_fine(args: argparse.Namespace) -> int:
     result = train_fine(cfg.fine, cfg.data, _train_cfg(args, cfg))
     print(json.dumps(result, indent=2))
     return 0
-
 
 def cmd_render(args: argparse.Namespace) -> int:
     cfg = _load(args.config)
@@ -144,9 +122,8 @@ def cmd_render(args: argparse.Namespace) -> int:
     print(json.dumps(printable, indent=2))
     return 0
 
-
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m sing_song.cli", description=__doc__)
+    p = argparse.ArgumentParser(prog="python -m sing_song.cli", description='Command line entry point for the in-repo SingSong pipeline.')
     p.add_argument("--config", default=None, help="optional YAML file with a singsong: block")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -204,11 +181,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     return p
 
-
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     return int(args.func(args))
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

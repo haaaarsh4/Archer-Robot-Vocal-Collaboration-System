@@ -11,7 +11,6 @@ try:
 except Exception:
     Button = None
 
-
 class ProtocolGuard:
     def __init__(self, cfg: dict):
         pcfg = cfg.get("protocol", {})
@@ -95,7 +94,7 @@ class ProtocolGuard:
             return
 
         if now_s - self._last_toggle_time < self._cue_cooldown_s:
-            return  # debounce: ignore further hits right after a toggle
+            return
 
         in_cue_range = (
             is_voiced and archer_hz is not None

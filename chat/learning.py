@@ -1,22 +1,3 @@
-"""Turn real mistakes into future behaviour, and into data for the next run.
-
-There are two loops, and they happen at different speeds.
-
-The fast loop is memory: a correction is stored against the answer it corrects,
-and the next similar question is answered with that correction in front of the
-model. That changes behaviour immediately, without touching the weights.
-
-The slow loop is training: the same correction is written as a DPO pair
-(``chosen`` is what the visitor said, ``rejected`` is what the model said) and
-as an SFT example. Those files are written in the exact shapes
-``training/cree_llm/cells/08_sft_data.py`` and ``cell/10_dpo.py`` consume, so a
-later GPU run can bake the fix into the model instead of retrieving it every
-time.
-
-The third output is a regression file. A correction that is never tested is a
-correction that comes back, so every one becomes a case that
-``tools/run_regressions.py`` replays against the installed model.
-"""
 from __future__ import annotations
 
 import json
@@ -30,9 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 TRAIN_DIR = ROOT / "data" / "training"
 EVAL_DIR = ROOT / "data" / "eval"
 
-# "No, that is wrong", "actually it was recorded in 1974", "you said X but it is
-# Y". Deliberately narrow: a message beginning with "no" can be a new question,
-# and turning every one of those into a training example would poison the data.
 _CORRECTION = re.compile(
     r"^\s*(?:no|nope|wrong|incorrect|that(?:'s| is) (?:wrong|not right)|"
     r"not quite|actually)\b"
@@ -52,15 +30,11 @@ _NOTE_TO_SELF = re.compile(
 
 
 def looks_like_correction(text: str) -> bool:
-    """Is this message correcting the previous answer, rather than asking anew?"""
     text = " ".join(str(text).split())
     if not text or len(text) > 600:
         return False
     return bool(_CORRECTION.search(text))
 
-
-# The answer inside a correction, not the complaint around it. These patterns
-# are applied only after looks_like_correction has said the message is one.
 _EXACT_ANSWER = re.compile(
     r"\b(?:reply|answer|respond|say)\s+(?:exactly\s*)?(?:with\s+)?[:,-]?\s*"
     r"[\"'“”]?(.+?)[\"'“”]?\s*$",
@@ -83,12 +57,6 @@ _COMPLAINT = re.compile(
 
 
 def corrected_answer(text: str) -> str:
-    """The correction without the complaint that introduced it.
-
-    "No, that was wrong. Reply exactly: Good day." becomes "Good day." so the
-    stored correction, the DPO ``chosen`` answer and the regression expectation
-    are all the answer the visitor wanted, not a transcript of the argument.
-    """
     text = " ".join(str(text).split())
     if not text:
         return ""
@@ -101,13 +69,7 @@ def corrected_answer(text: str) -> str:
         text = _COMPLAINT.sub("", text, count=1)
     return text.strip().strip('"\'“”').strip()[:1000]
 
-
 def remember_command(text: str) -> str | None:
-    """The fact in "remember that X", or None.
-
-    Only an explicit command is stored. Inferring facts from ordinary sentences
-    is how a memory system becomes confidently wrong about its user.
-    """
     for pattern in (_REMEMBER, _NOTE_TO_SELF):
         match = pattern.match(" ".join(str(text).split()))
         if match:
@@ -115,14 +77,8 @@ def remember_command(text: str) -> str | None:
             return fact[:1000] or None
     return None
 
-
 def export(memory: Memory | None = None, train_dir: str | Path | None = None,
            eval_dir: str | Path | None = None) -> dict:
-    """Write the training and regression files from the feedback store.
-
-    Returns a small report rather than printing, so the endpoint and the CLI
-    share one implementation.
-    """
     memory = memory or Memory()
     train_dir = Path(train_dir or TRAIN_DIR)
     eval_dir = Path(eval_dir or EVAL_DIR)
@@ -194,7 +150,6 @@ def export(memory: Memory | None = None, train_dir: str | Path | None = None,
         "regression_path": str(regression_path),
     }
 
-
 def load_regressions(path: str | Path | None = None) -> list[dict]:
     path = Path(path or EVAL_DIR / "regressions.jsonl")
     if not path.exists():
@@ -212,7 +167,6 @@ def load_regressions(path: str | Path | None = None) -> list[dict]:
             if isinstance(row, dict) and row.get("user"):
                 rows.append(row)
     return rows
-
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
     with path.open("w", encoding="utf-8") as handle:

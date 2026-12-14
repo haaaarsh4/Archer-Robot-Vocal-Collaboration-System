@@ -1,51 +1,4 @@
 #!/usr/bin/env python3
-"""
-Offline vocable bank builder.
-
-Run this once, or whenever you want to refresh the vocable set. Not while
-the robot is performing. It takes short raw takes of someone actually
-saying or singing "oh", "ahh", "hey", "yeah" (or whatever set you pick) and
-pushes each one through the neural voice pipeline that's already in the
-project (the same one behind /api/chat/sing), exactly one time each, and
-saves the converted result into synthesis/samples/neural/.
-
-From that point on, the live synthesizer never touches the neural model at
-all for these sounds. It only pitch-shifts the pre-rendered files (see
-neural_vocable_bank.py), which is fast enough on CPU to keep up with a
-live singer.
-
-Setup:
-    1. Make sure server.py is running with synthesis.neural.enabled: true
-       in config.yaml, and the RVC sidecar (neural_env/rvc_server.py) is up
-       and reachable. Check GET /neural/status if you're not sure.
-    2. Record short, 1 to 3 second, raw takes and drop them in
-       synthesis/source_takes/, named like:
-
-           oh_low.wav    oh_mid.wav    oh_high.wav
-           ahh_low.wav   ahh_mid.wav   ahh_high.wav
-           hey_low.wav   hey_mid.wav   hey_high.wav
-           yeah_low.wav  yeah_mid.wav  yeah_high.wav
-
-       Say or sing them the way you actually want the robot to sound,
-       real inflection, a real onset, not a flat monotone hum. This is
-       the one place in the whole pipeline where a human performance
-       actually matters, since everything downstream is just pitch
-       shifting this original character around.
-
-       "low/mid/high" don't need to be exact. They just tell the loader
-       roughly where in the singing range each take sits, so it can pick
-       the closest starting point later and shift less.
-
-    3. Run:
-           python synthesis/build_vocable_bank.py
-
-    4. In config.yaml, set:
-           synthesis:
-             engine: neural_wavetable
-
-You can rerun this any time you add or re-record a take. It only converts
-files that don't already have a matching output, unless --force is passed.
-"""
 
 from __future__ import annotations
 
@@ -113,9 +66,8 @@ def build(server_url: str, voice_index: int, force: bool) -> None:
             "start using these instead of the plain formant synthesis."
         )
 
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description='Offline vocable bank builder.', formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", default="http://127.0.0.1:8000",
                          help="Main app server URL (check the port your server.py actually runs on)")
     parser.add_argument("--voice-index", type=int, default=0, help="Which trained voice to use")

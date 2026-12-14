@@ -1,16 +1,3 @@
-# A tokenizer that knows Cree.
-#
-# The base model's tokenizer was trained mostly on English. For a language with
-# long polysynthetic words and marked vowels, that means every word becomes a
-# pile of fragments: more tokens per word, more chances to drop a diacritic, and
-# less text per context window.
-#
-# The fix is not "add some words". A SentencePiece BPE model is trained on the
-# Cree corpus itself, its pieces are filtered so they can live inside the base
-# model's byte-level vocabulary, and the surviving pieces are added as ordinary
-# tokens. The next cell initialises their embeddings from the pieces the base
-# model already knows, so a new token starts life already meaning something.
-
 from transformers import AutoTokenizer
 from sentencepiece import SentencePieceTrainer
 
@@ -19,10 +6,6 @@ SPECIAL_TOKENS = [
     "<|translate|>", "<|define|>", "<|song|>", "<|note|>",
 ]
 
-# The tokenizer is the one artifact whose absence is not obvious: a model with a
-# vocabulary of the wrong size loads happily and produces garbage. So the guard
-# checks the tokenizer folder, the token map and the audit, and rebuilds all of
-# them together if any one is missing.
 _TOKENIZER_KEY = fingerprint(
     sentences=(PROC / "lm_train.jsonl").stat().st_size,
     spm_vocab=CFG.spm_vocab,
@@ -46,9 +29,6 @@ else:
     with sp_input.open("w", encoding="utf-8") as fh:
         for row in lm_train:
             fh.write(row["text"].replace("\n", " ") + "\n")
-        # Word lists give the tokenizer the shapes of inflected forms that running
-        # text mentions only once. They are appended once, not repeated, so they
-        # cannot outvote real sentences.
         for word in sorted(lexicon, key=lambda w: -lexicon[w])[:30_000]:
             fh.write(word + "\n")
 
@@ -79,8 +59,6 @@ else:
     base_tok = AutoTokenizer.from_pretrained(CFG.base_model)
     log("tokenizer: base tokenizer loaded")
 
-    # Pieces that are safe to graft onto a byte-level BPE vocabulary: no space
-    # marker, no control symbol, no bare punctuation, at least two characters.
     seen = set(base_tok.get_vocab())
     candidates: list[str] = []
     for i in range(sp.get_piece_size()):
@@ -98,15 +76,10 @@ else:
         seen.add(piece)
         candidates.append(piece)
 
-    # Longest useful pieces first. A three-letter Cree stem taught as one token
-    # saves more than a two-letter fragment that the base model already splits well.
     candidates.sort(key=lambda p: (-len(p), p))
     log(f"tokenizer: {len(candidates)} safe Cree pieces after filtering")
     new_tokens = candidates[: CFG.new_token_budget]
 
-    # Syllabics are a script, not a decoration. The base tokenizer treats each
-    # glyph as raw bytes, which is both wasteful and fragile. Every glyph the
-    # converter knows is added as one token, so a syllable costs one token.
     syllabics_tokens = sorted({
         glyph for glyph in _SRO_TO_CANS.values()
         if len(glyph) == 1 and all(is_syllabics(ch) for ch in glyph)
@@ -120,7 +93,7 @@ else:
     _t = time.time()
     base_tok.add_special_tokens({"additional_special_tokens": SPECIAL_TOKENS})
     log(f"tokenizer: specials added in {time.time() - _t:.2f}s")
-    new_token_start = len(base_tok)          # first ordinary token after the specials
+    new_token_start = len(base_tok)
     _t = time.time()
     vocab = base_tok.get_vocab()
     log(f"tokenizer: vocabulary read in {time.time() - _t:.2f}s")
@@ -132,14 +105,11 @@ else:
         base_tok.pad_token = base_tok.eos_token
     base_tok.padding_side = "right"
 
-    # Every new token must sit in one contiguous block, because the next cell
-    # initialises their embeddings by position.
     assert len(base_tok) == new_token_start + n_new, "new tokens are not contiguous"
     assert all(base_tok.convert_tokens_to_ids(t) >= new_token_start for t in new_tokens)
 
     log(f"SentencePiece vocab {sp.get_piece_size()}; grafted {n_new} tokens + {len(SPECIAL_TOKENS)} specials")
     log(f"tokenizer size {len(base_tok)} (base was {old_size})")
-
 
     def fertility(tok, texts: list[str]) -> dict:
         words = sum(len(t.split()) for t in texts)
@@ -155,8 +125,6 @@ else:
             "p95_tokens_per_word": float(np.percentile(per_word, 95)),
         }
 
-
-    # Measure on held-out text only. Training text would flatter any tokenizer.
     eval_texts = [r["text"] for r in lm_test]
     log("tokenizer: measuring fertility on held-out text")
     base_only = AutoTokenizer.from_pretrained(CFG.base_model)
@@ -185,7 +153,6 @@ else:
         "old_size": old_size,
     })
 
-    # figure
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))
@@ -216,31 +183,11 @@ else:
     mark_stage("tokenizer", _TOKENIZER_KEY, tokens=len(new_tokens),
                fertility_drop_percent=round(100 * (1 - new_metrics["fertility"] / base_only_metrics["fertility"]), 1))
 
-
-# ---------------------------------------------------------------------------
-# Decoding, without mangling the long vowels
-# ---------------------------------------------------------------------------
-# The base vocabulary is byte-level BPE, so the tokenizer's decoder is a
-# ByteLevel decoder: it expects each piece in its escaped form and turns it back
-# into bytes. The Cree pieces were added as ordinary strings, already in their
-# final form. Handing one to the ByteLevel decoder re-reads "â" (U+00E2) as a
-# stray UTF-8 byte and emits U+FFFD, so `tok.decode` turned "tânastek" into
-# "t<U+FFFD>nastek" while the token itself was correct.
-#
-# The weights were never affected -- ids are what training uses, and llama.cpp
-# writes the stored string verbatim, which is why the GGUF was clean. What was
-# affected is every score read back through HF: the CreeBench hypothesis text,
-# and therefore lexicon validity, were measured on corrupted strings. That made
-# a correct model look worse than it was and a lexicon bar unreachable.
-#
-# This decodes the added range by its stored string and everything else with the
-# tokenizer's own decoder, and it round-trips exactly on held-out Cree.
 _ADDED_START = int(jload(PROC / "new_tokens.json").get("new_token_start", 0))
 _STRUCTURAL = frozenset({"<|endoftext|>", "<|im_start|>", "<|im_end|>"})
 
 
 def decode_ids(tok, ids) -> str:
-    """Decode ids, keeping added Cree tokens in their original spelling."""
     out: list[str] = []
     buf: list[int] = []
 

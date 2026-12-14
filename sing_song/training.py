@@ -1,16 +1,3 @@
-"""Training loops for the two SingSong transformer stages.
-
-The paper trains stage 1+2 and stage 3 independently: stage 1+2 on
-``P(Sem(y), Coarse(y) | Sem(noisy x))`` and stage 3 on
-``P(Fine(y) | Coarse(y))``.  This module mirrors that split.  Both loops use
-teacher forcing, cross-entropy on every target code, gradient accumulation, a
-warmup + cosine schedule, mixed precision on CUDA, and resumable checkpoints.
-
-The published run is 200k steps at an effective batch of 512 on 10 s clips.  The
-defaults below express that recipe with a smaller per-step batch and a larger
-accumulation, so the same command works on one GPU; a cluster can raise
-``--batch-size`` and set ``--grad-accum`` to 1.
-"""
 from __future__ import annotations
 
 import json
@@ -61,7 +48,6 @@ class TrainConfig:
         raw = dict(raw or {})
         return cls(**{k: v for k, v in raw.items() if k in cls.__dataclass_fields__})
 
-
 def _dist_info() -> tuple[int, int, int]:
     if "RANK" in os.environ and "WORLD_SIZE" in os.environ:
         rank = int(os.environ["RANK"])
@@ -69,7 +55,6 @@ def _dist_info() -> tuple[int, int, int]:
         local = int(os.environ.get("LOCAL_RANK", 0))
         return rank, world, local
     return 0, 1, 0
-
 
 def _setup_distributed(cfg: TrainConfig) -> tuple[int, int, int]:
     rank, world, local = _dist_info()
@@ -79,12 +64,10 @@ def _setup_distributed(cfg: TrainConfig) -> tuple[int, int, int]:
         torch.cuda.set_device(local)
     return rank, world, local
 
-
 def _resolve_device(cfg: TrainConfig) -> torch.device:
     if cfg.device not in (None, "", "auto"):
         return torch.device(cfg.device)
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
 
 def _resolve_dtype(cfg: TrainConfig, device: torch.device) -> torch.dtype:
     if cfg.dtype in ("float16", "fp16"):
@@ -97,7 +80,6 @@ def _resolve_dtype(cfg: TrainConfig, device: torch.device) -> torch.dtype:
         return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     return torch.float32
 
-
 def _split_dataset(dataset: TokenDataset, frac: float, seed: int) -> tuple[Subset, Subset]:
     n = len(dataset)
     indices = list(range(n))
@@ -105,11 +87,10 @@ def _split_dataset(dataset: TokenDataset, frac: float, seed: int) -> tuple[Subse
     n_val = max(1, int(round(n * frac)))
     return Subset(dataset, indices[n_val:]), Subset(dataset, indices[:n_val])
 
-
 def _stage12_collate(layout: Stage12Layout):
     def collate(batch: list[dict]) -> dict:
         semantic = torch.stack([item["semantic"] for item in batch])
-        coarse = torch.stack([item["coarse"] for item in batch])  # [B, 4, T]
+        coarse = torch.stack([item["coarse"] for item in batch])
         offsets = torch.arange(layout.num_coarse).view(1, -1, 1) * layout.codebook_size
         coarse_ids = coarse + offsets
         target = torch.cat(
@@ -119,11 +100,10 @@ def _stage12_collate(layout: Stage12Layout):
         return {"semantic": semantic, "coarse": coarse, "target": target}
     return collate
 
-
 def _fine_collate(layout: FineLayout):
     def collate(batch: list[dict]) -> dict:
-        coarse = torch.stack([item["coarse"] for item in batch])  # [B, 4, T]
-        fine = torch.stack([item["fine"] for item in batch])      # [B, 8, T]
+        coarse = torch.stack([item["coarse"] for item in batch])
+        fine = torch.stack([item["fine"] for item in batch])
         coarse_offsets = torch.arange(layout.num_coarse).view(1, -1, 1) * layout.codebook_size
         fine_offsets = torch.arange(layout.num_fine).view(1, -1, 1) * layout.codebook_size
         coarse_prefix = (coarse + coarse_offsets).transpose(1, 2).reshape(coarse.shape[0], -1)
@@ -131,13 +111,11 @@ def _fine_collate(layout: FineLayout):
         return {"coarse": coarse, "fine": fine, "coarse_prefix": coarse_prefix, "target": fine_target}
     return collate
 
-
 def _lr_lambda(step: int, warmup: int, total: int) -> float:
     if step < warmup:
         return (step + 1) / max(1, warmup)
     progress = (step - warmup) / max(1, total - warmup)
     return 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
-
 
 def _save_checkpoint(
     path: Path,
@@ -161,7 +139,6 @@ def _save_checkpoint(
     torch.save(payload, tmp)
     tmp.replace(path)
 
-
 def _load_checkpoint(path: str, model, optimizer=None, scheduler=None) -> int:
     payload = torch.load(path, map_location="cpu", weights_only=False)
     state = payload.get("model", payload)
@@ -173,7 +150,6 @@ def _load_checkpoint(path: str, model, optimizer=None, scheduler=None) -> int:
     if scheduler is not None and "scheduler" in payload:
         scheduler.load_state_dict(payload["scheduler"])
     return int(payload.get("step", 0))
-
 
 def _nll_stage12(model: Stage12Model, loader, device, dtype, max_batches: int) -> float:
     model.eval()
@@ -191,7 +167,6 @@ def _nll_stage12(model: Stage12Model, loader, device, dtype, max_batches: int) -
             count += 1
     model.train()
     return total / max(1, count)
-
 
 def _nll_fine(model: FineModel, loader, device, dtype, max_batches: int) -> float:
     model.eval()
@@ -211,7 +186,6 @@ def _nll_fine(model: FineModel, loader, device, dtype, max_batches: int) -> floa
             count += 1
     model.train()
     return total / max(1, count)
-
 
 def train_stage12(
     model_cfg: Stage12Config,
@@ -315,7 +289,6 @@ def train_stage12(
         dist.barrier()
         dist.destroy_process_group()
     return last
-
 
 def train_fine(
     model_cfg: FineConfig,

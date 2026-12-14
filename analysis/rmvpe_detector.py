@@ -15,7 +15,6 @@ class BiGRU(nn.Module):
     def forward(self, x):
         return self.gru(x)[0]
 
-
 class ConvBlockRes(nn.Module):
     def __init__(self, in_channels, out_channels, momentum=0.01):
         super().__init__()
@@ -37,7 +36,6 @@ class ConvBlockRes(nn.Module):
             return self.conv(x) + x
         return self.conv(x) + self.shortcut(x)
 
-
 class ResEncoderBlock(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size, n_blocks=1, momentum=0.01):
         super().__init__()
@@ -55,7 +53,6 @@ class ResEncoderBlock(nn.Module):
         if self.kernel_size is not None:
             return x, self.pool(x)
         return x
-
 
 class Encoder(nn.Module):
     def __init__(self, in_channels, in_size, n_encoders, kernel_size, n_blocks,
@@ -84,7 +81,6 @@ class Encoder(nn.Module):
             concat_tensors.append(t)
         return x, concat_tensors
 
-
 class Intermediate(nn.Module):
     def __init__(self, in_channels, out_channels, n_inters, n_blocks, momentum=0.01):
         super().__init__()
@@ -99,7 +95,6 @@ class Intermediate(nn.Module):
         for layer in self.layers:
             x = layer(x)
         return x
-
 
 class ResDecoderBlock(nn.Module):
     def __init__(self, in_channels, out_channels, stride, n_blocks=1, momentum=0.01):
@@ -123,7 +118,6 @@ class ResDecoderBlock(nn.Module):
             x = conv2(x)
         return x
 
-
 class Decoder(nn.Module):
     def __init__(self, in_channels, n_decoders, stride, n_blocks, momentum=0.01):
         super().__init__()
@@ -138,7 +132,6 @@ class Decoder(nn.Module):
         for i, layer in enumerate(self.layers):
             x = layer(x, concat_tensors[-1 - i])
         return x
-
 
 class DeepUnet(nn.Module):
     def __init__(self, kernel_size, n_blocks, en_de_layers=5, inter_layers=4,
@@ -156,9 +149,7 @@ class DeepUnet(nn.Module):
         x = self.decoder(x, concat_tensors)
         return x
 
-
 class E2E(nn.Module):
-
     def __init__(self, n_blocks, n_gru, kernel_size, en_de_layers=5, inter_layers=4,
                  in_channels=1, en_out_channels=16):
         super().__init__()
@@ -182,7 +173,6 @@ class E2E(nn.Module):
         x = self.cnn(self.unet(mel)).transpose(1, 2).flatten(-2)
         x = self.fc(x)
         return x
-
 
 class MelSpectrogram(nn.Module):
     def __init__(self, is_half, n_mel_channels, sampling_rate, win_length,
@@ -216,7 +206,6 @@ class MelSpectrogram(nn.Module):
         if self.is_half:
             mel_output = mel_output.half()
         return torch.log(torch.clamp(mel_output, min=self.clamp))
-
 
 class RMVPEModel:
     def __init__(self, model_path: str, device: str = "cpu", is_half: bool = False):
@@ -263,7 +252,7 @@ class RMVPEModel:
         return f0, confidence
 
     def _to_local_average_cents(self, salience: np.ndarray, thred: float):
-        confidence = np.max(salience, axis=1)  # raw peak salience, pre-threshold
+        confidence = np.max(salience, axis=1)
 
         center = np.argmax(salience, axis=1)
         salience = np.pad(salience, ((0, 0), (4, 4)))

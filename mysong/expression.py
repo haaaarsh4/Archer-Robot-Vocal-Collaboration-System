@@ -1,27 +1,3 @@
-"""Bow, breath and pick: the layers a sampled patch does not have.
-
-A General MIDI "violin" or "flute" is one recorded note stretched over a
-keyboard: it has no bow catching the string, no air crossing the embouchure, no
-vibrato that a player adds as a note settles, and no wooden body.  Those four
-things are most of what tells an ear that a person is playing rather than a
-patch being triggered -- which is why a GM fiddle sounds like a synth violin and
-an unprocessed wooden flute sounds like a sine.
-
-Each layer here is generated from the arrangement's own note list, so it lands
-on the notes that are actually played, at their velocities and durations:
-
-* **fiddle** -- bow attack noise on every stroke, a low bed of bow hair on the
-  string while the note is held, a player's vibrato, and the wooden body's
-  low-pass and resonance;
-* **flute** -- the breath onset (the chiff as the air starts), air in the tone
-  while it is held, a slower, smaller vibrato, and a softer body;
-* **guitar** -- the pick on the string, which is all a strummed chord needs to
-  stop sounding like a sample being triggered.
-
-Nothing is sampled and nothing is downloaded: this is the part of playing that
-a sample library encodes in its recordings, rebuilt from the note list.
-"""
-
 from __future__ import annotations
 
 import math
@@ -36,7 +12,6 @@ def _band_sos(sample_rate: int, low: float, high: float, order: int = 2) -> np.n
     low = max(20.0, min(low, nyquist * 0.9))
     high = max(low * 1.05, min(high, nyquist * 0.95))
     return butter(order, [low, high], btype="band", fs=sample_rate, output="sos")
-
 
 def _noise_layer(
     notes,
@@ -53,7 +28,6 @@ def _noise_layer(
     fade_seconds: float = 0.05,
     sustain_attack: float = 0.05,
 ):
-    """Per-note noise: a transient at each onset and air while the note holds."""
     from scipy.signal import sosfilt
 
     sos = _band_sos(sample_rate, *band)
@@ -70,8 +44,6 @@ def _noise_layer(
         t = np.arange(length) / sample_rate
         segment = sosfilt(sos, rng.normal(0.0, 1.0, length))
 
-        # The note sounds while the player holds it, then stops: a fast rise, a
-        # release at the end, nothing after.
         rise = max(1, int(min(sustain_attack, seconds / 3.0) * sample_rate))
         envelope = np.ones(length)
         envelope[:rise] = np.linspace(0.0, 1.0, rise)
@@ -90,23 +62,14 @@ def _noise_layer(
         layer[start:start + length] += segment
     return layer
 
-
 def _stereo(layer: np.ndarray, spread: float = 0.12) -> np.ndarray:
-    """Place a generated layer across both channels, slightly decorrelated."""
     mono = np.asarray(layer, dtype=np.float32)
     left = mono * (1.0 - spread)
     right = mono * (1.0 + spread)
     return np.stack([left, right], axis=1)
 
-
 def _vibrato(audio: np.ndarray, sample_rate: int, *, rate_hz: float,
              cents: float) -> np.ndarray:
-    """A player's vibrato, as a modulated delay line.
-
-    A delay that swings by ``A`` samples at ``R`` Hz moves the pitch by about
-    ``f * 2*pi*R*A / sr``, so the depth that gives ``cents`` on a mid-register
-    note is solved for directly instead of being tuned by ear.
-    """
     if cents <= 0:
         return audio
     mid_hz = 480.0
@@ -127,10 +90,8 @@ def _vibrato(audio: np.ndarray, sample_rate: int, *, rate_hz: float,
         out[:, channel] = (1.0 - fraction) * column[base] + fraction * column[base + 1]
     return out
 
-
 def _body(audio: np.ndarray, sample_rate: int, *, lowpass: float,
           peak_hz: float, boost_db: float) -> np.ndarray:
-    """The instrument's own body: a wooden low-pass and one resonance."""
     from scipy.signal import butter, iirpeak, sosfilt, lfilter
 
     sos = butter(2, min(lowpass, sample_rate * 0.45), btype="low", fs=sample_rate, output="sos")
@@ -140,7 +101,6 @@ def _body(audio: np.ndarray, sample_rate: int, *, lowpass: float,
         resonance = lfilter(b, a, out, axis=0)
         out = out + resonance * (10.0 ** (boost_db / 20.0) - 1.0)
     return out.astype(np.float32)
-
 
 def apply_expression(
     stem: np.ndarray,
@@ -152,7 +112,6 @@ def apply_expression(
     total: int | None = None,
     seed: int = 0,
 ) -> np.ndarray:
-    """Add the playing to a rendered stem.  ``kind`` is fiddle, flute or guitar."""
     audio = np.asarray(stem, dtype=np.float32)
     if audio.ndim == 1:
         audio = np.stack([audio, audio], axis=1)
@@ -167,8 +126,6 @@ def apply_expression(
         return audio
 
     if kind == "fiddle":
-        # A player's vibrato arrives as the note settles, so it is applied to
-        # the whole line at a depth a fiddle actually uses (~9 cents).
         audio = _vibrato(audio, sample_rate, rate_hz=5.6, cents=9.0)
         bow = _noise_layer(
             notes, seconds_per_beat=seconds_per_beat, total=total,
@@ -189,7 +146,6 @@ def apply_expression(
         audio += _stereo(breath, spread=0.14)
         audio = _body(audio, sample_rate, lowpass=8200.0, peak_hz=900.0, boost_db=1.5)
     elif kind == "guitar":
-        # The pick is a transient only: no noise while the string rings.
         pick = _noise_layer(
             notes, seconds_per_beat=seconds_per_beat, total=total,
             sample_rate=sample_rate, rng=rng, band=(1600.0, 9000.0),
@@ -197,7 +153,7 @@ def apply_expression(
             sustain_gain=0.0, fade_seconds=0.0,
         )
         audio += _stereo(pick, spread=0.30)
-    else:  # pragma: no cover - callers pass a known kind
+    else:  # pragma: no cover
         raise ValueError(f"unknown expression kind {kind!r}")
 
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0

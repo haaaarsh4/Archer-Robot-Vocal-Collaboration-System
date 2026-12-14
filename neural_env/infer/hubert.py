@@ -27,9 +27,7 @@ def _device_type(device):
         return device.type
     return str(device).split(":", 1)[0]
 
-
 def load_hubert_model(device, is_half=False):
-    """Load the local Transformers HuBERT/ContentVec model for RVC."""
     if not (HUBERT_MODEL_PATH / "config.json").is_file():
         raise FileNotFoundError(
             f"Transformers HuBERT model not found: {HUBERT_MODEL_PATH}"
@@ -40,7 +38,6 @@ def load_hubert_model(device, is_half=False):
         "local_files_only": True,
         "torch_dtype": dtype,
     }
-    # DirectML does not implement every SDPA kernel used by Transformers.
     if _device_type(device) == "privateuseone":
         load_options["attn_implementation"] = "eager"
 
@@ -56,25 +53,7 @@ def load_hubert_model(device, is_half=False):
     model = model.to(device)
     return model.eval()
 
-
-# NOTE: no input normalization here on purpose. RVC's stock hubert_base
-# checkpoint is the original fairseq HuBERT base model; the official
-# pipeline (see infer/rtrvc.py's RVC.infer(), which this offline path
-# mirrors) feeds it the raw waveform directly with no normalization step.
-# An earlier version of this file added a do_normalize check via
-# AutoFeatureExtractor, but assets/hubert_base has no
-# preprocessor_config.json (it's a fairseq-converted checkpoint, not an
-# HF one that ships that file), so the check just crashed. Removed to
-# match the official pipeline exactly.
-
-
 def extract_hubert_features(model, source, version, padding_mask=None):
-    """Return the RVC v1 (256-D) or v2 (768-D) HuBERT representation.
-
-    Transformers hidden_states[N] is numerically equivalent to the source checkpoint's
-    output_layer=N for this converted checkpoint. RVC v1 uses layer 9 followed
-    by final_proj; RVC v2 uses the final (12th) encoder layer directly.
-    """
     if version not in {"v1", "v2"}:
         raise ValueError(f"Unsupported RVC feature version: {version!r}")
 

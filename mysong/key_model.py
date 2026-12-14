@@ -1,17 +1,3 @@
-"""A 24-way key classifier on global chroma.
-
-Krumhansl-Schmuckler correlation is the standard key finder, but on OpenEWLD
-it confuses a key with its relative major/minor or its dominant: the profiles
-are generic, and the tonic triad is a strong enough explanation of almost any
-melody that the true key rarely wins the likelihood contest.  A linear model
-over the twelve pitch classes learns the corpus's actual key profiles (and
-that relative keys need different weights), which raises exact key accuracy
-from 55% to about 88% on held-out songs.
-
-The model is exported as plain numpy arrays: ``weights`` is (24, 12), row
-``2*tonic + minor``.  Inference is a single 12x24 matrix multiply.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -30,22 +16,18 @@ def _logsumexp(values: np.ndarray, axis: int, keepdims: bool = False) -> np.ndar
     out = np.log(np.sum(np.exp(values - top), axis=axis, keepdims=True) + 1e-300) + top
     return out if keepdims else np.squeeze(out, axis=axis)
 
-
 def key_index(key: Key) -> int:
     return int(key.tonic) * 2 + (1 if key.mode == "minor" else 0)
-
 
 def key_from_index(index: int) -> Key:
     index = int(index) % 24
     return Key(index // 2, "minor" if index % 2 else "major")
-
 
 def song_chroma(song: Song) -> np.ndarray:
     melody = Melody.from_notes(song.notes, beats_per_bar=song.beats_per_bar)
     chroma = melody.global_chroma()
     total = float(chroma.sum())
     return chroma / total if total > 0 else np.full(12, 1.0 / 12.0)
-
 
 @dataclass
 class KeyClassifier:
@@ -113,7 +95,6 @@ class KeyClassifier:
             log_prior=arrays.get("key_log_prior"),
         )
 
-
 def train_key_classifier(
     songs: Sequence[Song],
     *,
@@ -121,20 +102,13 @@ def train_key_classifier(
     max_iter: int = 1000,
     seed: int = 0,
 ) -> tuple[KeyClassifier, dict]:
-    """Fit the 24-way key classifier; training-only dependency on sklearn."""
     try:
         from sklearn.linear_model import LogisticRegression
         from sklearn.preprocessing import StandardScaler
-    except ImportError as exc:  # pragma: no cover - training-only dependency
+    except ImportError as exc:  # pragma: no cover
         raise RuntimeError(
             "training the key classifier needs scikit-learn; inference does not"
         ) from exc
-    # Transposition augmentation.  The corpus split does not contain all 24
-    # keys, so a classifier trained on the raw songs has eight classes it has
-    # literally never seen; a singer in C# major then gets a -20 log-prob for
-    # the correct answer.  Rotating each chroma through all twelve tonics is
-    # exact, not synthetic noise: key identification is equivariant by
-    # construction, and it gives every class hundreds of examples.
     rows: list[np.ndarray] = []
     labels_list: list[int] = []
     for song in songs:

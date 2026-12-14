@@ -10,7 +10,6 @@ PAD_ID, UNK_ID, BOS_ID, EOS_ID = 0, 1, 2, 3
 
 
 class TranslationDataset(Dataset):
-
     def __init__(self, jsonl_path: Path, spm_model_path: str, max_len: int = 128):
         self.sp = spm.SentencePieceProcessor(model_file=spm_model_path)
         self.max_len = max_len
@@ -56,9 +55,7 @@ class TranslationDataset(Dataset):
         src, tgt = self.pairs[idx]
         return torch.tensor(src, dtype=torch.long), torch.tensor(tgt, dtype=torch.long)
 
-
 def collate_batch(batch):
-    """Pads a batch of (src, tgt) tensors to the longest sequence in the batch."""
     srcs, tgts = zip(*batch)
     max_src = max(len(s) for s in srcs)
     max_tgt = max(len(t) for t in tgts)

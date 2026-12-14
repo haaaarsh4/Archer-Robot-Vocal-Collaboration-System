@@ -1,16 +1,3 @@
-# The language-model test battery.
-#
-# CreeBench answers one question: is the translation better than the base
-# model's? A translation score cannot tell you whether the model is stable,
-# whether it keeps English, whether it knows when it does not know, what a Cree
-# word costs in tokens, or whether its confidence means anything. Those are the
-# failures a speaker notices first, so they are measured separately here, with
-# a fixed probe set so two runs of the same adapter produce the same numbers.
-#
-# Everything is written twice: a full record for the run (llm_tests.json, also
-# merged into creebench_report.json) and a small bundle under out/web/ that the
-# project site can read without parsing the whole report. The charts are written
-# as SVG in the site's own palette, so a page can use them without restyling.
 import torch
 
 model, tok = ensure_model()
@@ -21,7 +8,6 @@ _report = jload(_report_path)
 _pairs = sorted(read_jsonl(PROC / "parallel_test.jsonl"), key=lambda r: sha1(r["cree"]))
 _eval_pairs = _pairs[: min(CFG.eval_n, len(_pairs))]
 
-# the site's palette, copied so the figures look drawn on the page
 _WEB_INK, _WEB_INK_2, _WEB_INK_3 = "#1b1917", "#565049", "#8b8479"
 _WEB_PAPER, _WEB_LINE = "#f7f5ef", "#d5d1c7"
 _WEB_OCHRE, _WEB_INDIGO, _WEB_SAGE, _WEB_GOLD = "#ad4a2a", "#2d3a61", "#4f6b57", "#a2611d"
@@ -33,7 +19,6 @@ WEB_DIR.mkdir(parents=True, exist_ok=True)
 def _web_esc(text) -> str:
     return (str(text).replace("&", "&amp;").replace("<", "&lt;")
             .replace(">", "&gt;").replace('"', "&quot;"))
-
 
 def _web_frame(width: int, height: int, pad: tuple[int, int, int, int],
                ymax: float, ylab: str = "", fmt: str = "{:.0f}", ticks: int = 4) -> tuple[str, dict]:
@@ -55,13 +40,11 @@ def _web_frame(width: int, height: int, pad: tuple[int, int, int, int],
                      f'transform="rotate(-90 12 {top + plot_h / 2:.1f})">{_web_esc(ylab)}</text>')
     return "".join(parts), {"left": left, "top": top, "w": plot_w, "h": plot_h, "ymax": ymax}
 
-
 def _web_save(name: str, body: str, width: int, height: int) -> None:
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
            f'width="100%" role="img">{body}</svg>')
     for folder in (WEB_DIR, PLOTS):
         (folder / name).write_text(svg, encoding="utf-8")
-
 
 def _web_bars(name: str, labels: list[str], values: list[float], *,
               ylab: str = "", ymax: float = 1.0, fmt: str = "{:.2f}",
@@ -81,7 +64,6 @@ def _web_bars(name: str, labels: list[str], values: list[float], *,
         parts.append(f'<text x="{geo["left"] + slot * (i + 0.5):.1f}" y="{height - 20}" text-anchor="middle" '
                      f'font-family="{_WEB_SANS}" font-size="9.5" fill="{_WEB_INK_2}">{_web_esc(label)}</text>')
     _web_save(name, "".join(parts), width, height)
-
 
 def _web_paired(name: str, labels: list[str], first: list[float], second: list[float], *,
                 first_label: str, second_label: str, ylab: str = "", fmt: str = "{:.1f}",
@@ -108,12 +90,8 @@ def _web_paired(name: str, labels: list[str], first: list[float], second: list[f
                      f'fill="{_WEB_INK_2}">{_web_esc(label)}</text>')
     _web_save(name, "".join(parts), width, height)
 
-
 def _web_scatter(name: str, xs: list[float], ys: list[float], *, xlab: str, ylab: str,
                  width: int = 720, height: int = 340) -> None:
-    # Confidence is a negative log-probability, so the axis has to work with a
-    # range that does not start at zero. Map the observed interval onto the plot
-    # and print the real values under it.
     x_lo = min(xs) - 0.1 * (max(xs) - min(xs) or 1.0) if xs else -1.0
     x_hi = max(xs) + 0.1 * (max(xs) - min(xs) or 1.0) if xs else 0.0
     y_hi = max(ys) * 1.12 if ys else 1.0
@@ -131,7 +109,6 @@ def _web_scatter(name: str, xs: list[float], ys: list[float], *, xlab: str, ylab
                  f'font-family="{_WEB_SANS}" font-size="10.5" fill="{_WEB_INK_2}">{_web_esc(xlab)}</text>')
     _web_save(name, "".join(parts), width, height)
 
-
 def _pearson(xs: list[float], ys: list[float]) -> float:
     pairs = [(x, y) for x, y in zip(xs, ys) if math.isfinite(x) and math.isfinite(y)]
     if len(pairs) < 3:
@@ -142,11 +119,9 @@ def _pearson(xs: list[float], ys: list[float]) -> float:
     den = math.sqrt(sum((x - mx) ** 2 for x, _ in pairs) * sum((y - my) ** 2 for _, y in pairs))
     return num / den if den else float("nan")
 
-
 _ABSENT = re.compile(
     r"\b(no notes|do not have|don't have|does not say|does not mention|do not say|"
     r"cannot say|can't say|not recorded|not in the notes|no information)\b", re.I)
-
 
 def _translate_prompts(rows: list[dict], direction: str, prefix: bool = True) -> list[str]:
     if direction == "en_cr":
@@ -154,7 +129,6 @@ def _translate_prompts(rows: list[dict], direction: str, prefix: bool = True) ->
         return [f"{tag}Translate into Plains Cree (SRO):\n{r['english']}" for r in rows]
     tag = "<|translate|><|cree|><|english|>\n" if prefix else ""
     return [f"{tag}Translate into English:\n{r['cree']}" for r in rows]
-
 
 @torch.no_grad()
 def _peaked(texts: list[str], use_adapters: bool, tokenizer=None) -> float:
@@ -170,15 +144,8 @@ def _peaked(texts: list[str], use_adapters: bool, tokenizer=None) -> float:
             losses.append(float(model(input_ids=ids, labels=ids).loss))
     return float(math.exp(np.mean(losses))) if losses else float("nan")
 
-
 @torch.no_grad()
 def _scored(prompts: list[str], max_new_tokens: int = 44) -> tuple[list[str], list[float]]:
-    """Generate greedily and keep the mean token log-probability of each answer.
-
-    A model that is right for the wrong reason is worse than one that is wrong
-    loudly, so confidence is measured against the sentence's own chrF score
-    rather than assumed to track it.
-    """
     model.eval()
     tok.padding_side = "left"
     texts_out: list[str] = []
@@ -202,7 +169,6 @@ def _scored(prompts: list[str], max_new_tokens: int = 44) -> tuple[list[str], li
             scores.append(float(row.mean()) if row.numel() else float("nan"))
     tok.padding_side = "right"
     return texts_out, scores
-
 
 _TESTS_KEY = fingerprint(base=CFG.base_model, adapter=_adapter_stamp(), n=len(_eval_pairs),
                           probes="v4")
@@ -235,7 +201,6 @@ else:
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
 
-    # 1. the same question twice
     try:
         prompts = _translate_prompts(probes, "en_cr")
         first = generate(prompts, 48, batch_size=4)
@@ -248,9 +213,6 @@ else:
     except Exception as exc:
         llm_tests["determinism"] = {"error": str(exc)}
 
-    # 2. do the control tokens earn their place?
-    # Same sentences, same model, prefix removed. If the score does not move,
-    # the prefixes are decoration and the app could drop them.
     try:
         ablation = {}
         for direction, gold_key in (("en_cr", "cree"), ("cr_en", "english")):
@@ -268,7 +230,6 @@ else:
     except Exception as exc:
         llm_tests["prompt_ablation"] = {"error": str(exc)}
 
-    # 3. three ways to ask the same thing
     try:
         phrasings = (
             "Translate into Plains Cree (SRO):\n{en}",
@@ -289,7 +250,6 @@ else:
     except Exception as exc:
         llm_tests["paraphrase"] = {"error": str(exc)}
 
-    # 4. does it know when the notes are silent?
     try:
         context = notes_eval[0]["context"] if notes_eval else "Notes on Horse: a song about a horse."
         unanswerable = [
@@ -321,12 +281,6 @@ else:
     except Exception as exc:
         llm_tests["abstention"] = {"error": str(exc)}
 
-    # 4b. a word it has never seen is declined, not glossed
-    # The gloss rows teach a word and its meaning. Nothing used to teach the
-    # other half of the behaviour, so the model answered "mîcimâpoyakânis means
-    # it's their funeral" for a word that does not exist. The words come from
-    # the SFT cell, which generated them and wrote them here, so the graded set
-    # is the one the model was taught to refuse.
     probe_path = PROC / "unknown_word_probes.json"
     if probe_path.exists():
         try:
@@ -352,26 +306,6 @@ else:
         except Exception as exc:
             llm_tests["unknown_words"] = {"error": str(exc)}
 
-    # 5. English did not get worse
-    # CPT replays one block in ten in English for exactly this reason. The test
-    # is the same text through the same model with the adapters on and off.
-    #
-    # The text has to be English. This used to read the answers in
-    # sft_val.jsonl, which are Cree, so the number labelled "English" was a
-    # second Cree perplexity: the base model scored 12,149 there, which no
-    # English text produces. The held-out English side of the parallel test set
-    # is genuinely English and was never in the pretraining stream.
-    #
-    # It also has to be tokenised the same way on both sides. The Cree tokenizer
-    # adds thousands of pieces and re-tokenises even English, so the same
-    # sentence becomes different tokens with adapters on and off, and the two
-    # perplexities stop being the same quantity. Measured both ways on the same
-    # weights and sentences, the base model scored 65 through its own tokenizer
-    # and 5,209 through the extended one. Both sides are therefore encoded with
-    # the base tokenizer, which is also the only tokenisation the base weights
-    # were trained on; every English token it produces still exists in the
-    # extended vocabulary, so the tuned adapter is scored on the same inputs.
-    # Duplicate sentences are dropped because the pair list repeats short ones.
     try:
         from transformers import AutoTokenizer as _BaseTokenizer
 
@@ -399,7 +333,6 @@ else:
     except Exception as exc:
         llm_tests["english_retention"] = {"error": str(exc)}
 
-    # 6. what a Cree word costs in tokens
     try:
         from transformers import AutoTokenizer as _BaseTokenizer
 
@@ -418,7 +351,6 @@ else:
     except Exception as exc:
         llm_tests["fertility"] = {"error": str(exc)}
 
-    # 7. syllabics all the way back
     try:
         rows = [r for r in _eval_pairs if len(r["cree"].split()) <= 20][:12]
         prompts = [f"<|translate|><|english|><|cans|>\nWrite this in Cree syllabics:\n{r['english']}"
@@ -435,7 +367,6 @@ else:
     except Exception as exc:
         llm_tests["syllabics"] = {"error": str(exc)}
 
-    # 8. is its confidence worth anything?
     try:
         rows = _eval_pairs[: min(10, len(_eval_pairs))]
         answers, confidence = _scored(_translate_prompts(rows, "en_cr"))
@@ -450,7 +381,6 @@ else:
     except Exception as exc:
         llm_tests["calibration"] = {"error": str(exc)}
 
-    # 9. what a reply costs
     try:
         start = time.time()
         generate([_translate_prompts(probes[:1], "en_cr")[0]], 32, batch_size=1)
@@ -465,7 +395,6 @@ else:
     except Exception as exc:
         llm_tests["cost"] = {"error": str(exc)}
 
-    # figures and the site bundle
     def _value(section: str, key: str, default: float = 0.0) -> float:
         block = llm_tests.get(section, {})
         value = block.get(key, default) if isinstance(block, dict) else default
@@ -536,8 +465,6 @@ else:
         "perplexity": _report["tuned"].get("perplexity"),
         "perplexity_base": _report["base"].get("perplexity"),
         "time_to_first_token_note": "measured on the training GPU, not a laptop",
-        # The per-job comparison against the old setup, so the site can show the
-        # same bar the report card prints instead of restating a claim.
         "head_to_head": _report.get("head_to_head"),
     }
 
@@ -551,9 +478,6 @@ else:
         "figures": figures,
     })
 
-    # The site's data section is generated from the run's own licence ledger,
-    # not retyped into a page. A source that was skipped, or a licence that
-    # changed, is reflected the next time this cell runs.
     try:
         _ledger = jload(RAW / "ledger.json")
         _stats = jload(PROC / "stats.json")

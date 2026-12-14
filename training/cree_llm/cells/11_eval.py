@@ -1,18 +1,3 @@
-# CreeBench: the same test, before and after.
-#
-# Every number below is computed on data the model never trained on, with the
-# base model (adapters off) and the tuned model (adapters on) answering exactly
-# the same prompts. Translation is scored with chrF++ and BLEU, but also with
-# three measures that matter more for a low-resource language:
-#
-#   validity     how many generated Cree words exist in the lexicon or obey Cree
-#                phonotactics -- invented words are the main failure
-#   lexicon_validity  the same count against the lexicon alone. The phonotactic
-#                fallback accepts any plausible-looking string, so it cannot tell
-#                a real word from an invention; this is the number to gate on.
-#   code-switch  how often English leaks into a Cree answer
-#   abstention   whether the model says "the notes do not say" instead of
-#                inventing a fact
 import sacrebleu
 from collections import Counter
 from contextlib import nullcontext
@@ -30,18 +15,7 @@ _vowel = re.compile(r"[aeiouâêîô]")
 
 
 def _words(text: str) -> list[str]:
-    """Words as they have to be compared: in SRO, and without case.
-
-    Cree is written without case, but a model starts sentences with a capital,
-    and the lexicon and the corpus are lower case. Comparing "Kîkway" as it
-    came out counted a correct word as an invention, in both measures below.
-    A syllabics answer was worse off still: it was split into glyph runs and
-    matched against an SRO lexicon, so a perfect answer scored zero. Both are
-    converted here, before the counts, so the numbers describe the language
-    rather than the casing and script the model happened to use.
-    """
     return [w.lower() for w in re.findall(r"[^\W\d_]+", to_sro(text)) if w]
-
 
 def is_cree_word(word: str) -> bool:
     word = word.strip(".,!?;:\"'()[]").lower()
@@ -53,36 +27,23 @@ def is_cree_word(word: str) -> bool:
         return True
     return bool(re.fullmatch(r"[ptkcsmnhwy lr]?[aeiouâêîô][a-zâêîô'-]*", word)) and not re.search(r"[bdfgjqvxz]", word)
 
-
 def validity(text: str) -> float:
     words = _words(text)
     if not words:
         return 0.0
     return sum(is_cree_word(w) for w in words) / len(words)
 
-
 def lexicon_validity(text: str) -> float:
-    """Share of words that are attested, with no phonotactic guesswork."""
     words = _words(text)
     if not words:
         return 0.0
     return sum(w in LEXICON_FORMS for w in words) / len(words)
 
-
 def attested_validity(text: str) -> float:
-    """Share of words attested in the lexicon or the 63k-sentence corpus.
-
-    The lexicon holds headwords, so a correct inflected form is counted as an
-    invention there: the held-out gold translations themselves score 0.63
-    against it, which makes an absolute lexicon bar above that impossible to
-    pass even by copying the answers. This keeps the same "not invented" test
-    but accepts a word the corpus actually uses.
-    """
     words = _words(text)
     if not words:
         return 0.0
     return sum(w in VOCAB for w in words) / len(words)
-
 
 _EN_LEAK = {"the", "and", "of", "to", "is", "was", "a", "in", "that", "it", "for", "with", "this", "you", "we"}
 
@@ -93,11 +54,9 @@ def code_switch(text: str) -> float:
         return 0.0
     return sum(w in _EN_LEAK or bool(re.search(r"[bdfgjqvxz]", w)) for w in words) / len(words)
 
-
 def script_share(text: str) -> float:
     letters = [c for c in text if c.isalpha()]
     return sum(is_syllabics(c) for c in letters) / max(1, len(letters))
-
 
 def token_f1(pred: str, gold: str) -> float:
     p, g = Counter(re.findall(r"[^\W\d_]+", pred.lower())), Counter(re.findall(r"[^\W\d_]+", gold.lower()))
@@ -106,7 +65,6 @@ def token_f1(pred: str, gold: str) -> float:
         return 0.0
     precision, recall = overlap / max(1, sum(p.values())), overlap / max(1, sum(g.values()))
     return 2 * precision * recall / (precision + recall)
-
 
 def score_translation(hyps: list[str], refs: list[str], cree_side: bool) -> dict:
     chrf = sacrebleu.corpus_chrf(hyps, [refs], word_order=2).score
@@ -126,16 +84,9 @@ def score_translation(hyps: list[str], refs: list[str], cree_side: bool) -> dict
         out["code_switch"] = round(float(np.mean([code_switch(h) for h in hyps])), 4)
     return out
 
-
 @torch.no_grad()
 def generate(prompts: list[str], max_new_tokens: int = 64, batch_size: int = 6,
              use_adapters: bool = True, constrain: bool = False) -> list[str]:
-    """Answers to `prompts`, optionally unable to contain an invented word.
-
-    `constrain` runs the attested-vocabulary mask from cell 05b, which is what
-    the shipped model is served with. It is used for Cree output; an English
-    answer has no Cree word to attest.
-    """
     from transformers import LogitsProcessorList
 
     model.eval()
@@ -168,13 +119,7 @@ def generate(prompts: list[str], max_new_tokens: int = 64, batch_size: int = 6,
     tok.padding_side = "right"
     return outs
 
-
 def _adapter_stamp() -> str:
-    """Identity of the adapter these scores belong to.
-
-    Without it, retraining and re-running the notebook would skip evaluation and
-    keep showing the previous model's numbers, which is worse than a slow run.
-    """
     best = best_adapter()
     if best is None:
         return "none"
@@ -182,10 +127,6 @@ def _adapter_stamp() -> str:
     stamp = weights.stat() if weights.exists() else best.stat()
     return f"{best.name}:{stamp.st_size}:{int(stamp.st_mtime)}"
 
-
-# `bench` versions the benchmark itself. Adding the notes and conversation
-# baselines changed what a CreeBench row means, and without this an existing
-# work folder would keep the old scores and never compute the new ones.
 _EVAL_KEY = fingerprint(base=CFG.base_model, n=CFG.eval_n, adapter=_adapter_stamp(),
                         speaker=CFG.external_baseline, bench="v7-attested")
 
@@ -204,9 +145,6 @@ else:
     model, tok = ensure_model()
     N = min(CFG.eval_n, len(test_pairs))
     eval_pairs = sorted(test_pairs, key=lambda r: sha1(r["cree"]))[:N]
-    # What the reference translations themselves score. Without this ceiling a
-    # gate can demand a number the gold answer cannot reach, which is how a run
-    # trains for three days and still cannot pass.
     _gold_lex = round(float(np.mean([lexicon_validity(r["cree"]) for r in eval_pairs])), 4)
     _gold_att = round(float(np.mean([attested_validity(r["cree"]) for r in eval_pairs])), 4)
     en_prompts = [f"<|translate|><|english|><|sro|>\nTranslate into Plains Cree (SRO):\n{r['english']}" for r in eval_pairs]
@@ -215,8 +153,6 @@ else:
     log(f"CreeBench: adapter {best_adapter() or 'none (base only)'}")
     log(f"CreeBench: {len(eval_pairs)} held-out pairs, both directions, base and tuned")
     t0 = time.time()
-    # Both models generate Cree through the same mask, so the comparison is
-    # between two models under one rule rather than between two rules.
     tuned_en = generate(en_prompts, 64, use_adapters=True, constrain=True)
     tuned_cr = generate(cr_prompts, 48, use_adapters=True)
     base_en = generate(en_prompts, 64, use_adapters=False, constrain=True)
@@ -226,9 +162,6 @@ else:
     log(f"constrained Cree output: {len(_leaks)} words outside the attested vocabulary "
         f"in {len(tuned_en)} answers")
 
-    # Optional head-to-head: any model already installed in Ollama, including the
-    # 70B Cree model this project is measured against. Same prompts, same metrics.
-    # Set CREE_EXTERNAL_MODEL=the-ollama-tag before running the notebook.
     results = {
         "meta": {
             "base_model": CFG.base_model,
@@ -252,11 +185,6 @@ else:
         },
     }
 
-    # Which script did it answer in? A model that writes syllabics when SRO was
-    # asked scores near zero on chrF++ for a reason that has nothing to do with
-    # translation, and without this number a script failure reads as "it cannot
-    # translate". The SRO-converted score separates the two, and five of the
-    # actual replies are kept so a run can be inspected without reloading it.
     _en_cr_script = round(float(np.mean([script_share(h) for h in tuned_en])), 4)
     results["tuned"]["en_cr"]["script_share"] = _en_cr_script
     results["base"]["en_cr"]["script_share"] = round(float(np.mean([script_share(h) for h in base_en])), 4)
@@ -296,12 +224,6 @@ else:
             return out
 
         def plain(prompt: str) -> str:
-            """Drop this model's control tokens; another model must not receive them.
-
-            The prompts above start with <|translate|><|english|><|sro|> because this
-            model was trained on them. Handing those bytes to a different model
-            measures its reaction to a strange prefix, not its translation.
-            """
             return prompt.split("\n", 1)[1] if "\n" in prompt else prompt
 
         try:
@@ -319,7 +241,6 @@ else:
     else:
         results["external"] = None
 
-    # syllabics: can it write the script, not just name it?
     syl_rows = [r for r in eval_pairs if len(r["cree"].split()) <= 20][: min(60, len(eval_pairs))]
     if syl_rows:
         syl_prompts = [f"<|translate|><|english|><|cans|>\nWrite this in Cree syllabics:\n{r['english']}" for r in syl_rows]
@@ -340,11 +261,6 @@ else:
         results["tuned"]["syllabics"] = {"n": 0, "script_share": 0.0}
         results["base"]["syllabics"] = {"n": 0, "script_share": 0.0}
 
-    # grounded note reading and abstention
-    # Both are measured with the adapters on *and off*. The old system answered
-    # song questions with the general model reading retrieved notes, so the
-    # adapter-free run is that system, on the same notes and the same questions.
-    # Without it "the new model is better at notes" would be an assertion.
     note_prompts = [r["messages"][1]["content"] for r in notes_eval]
     if note_prompts:
         note_hyp = generate(note_prompts, 110, use_adapters=True)
@@ -377,9 +293,6 @@ else:
         }
     results["tuned"]["abstention"]["answers"] = abs_hyp
 
-    # conversation about the project
-    # Asked three ways the training set never used. A model that only answers the
-    # exact wording it memorised is not holding a conversation.
     project_eval = read_jsonl(PROC / "sft_project_eval.jsonl")
     if SMOKE:
         project_eval = project_eval[:6]
@@ -397,9 +310,6 @@ else:
             for r, h in zip(project_eval, proj_hyp)
         ]
 
-    # The echo check. A greeting must be answered, not repeated. This is the
-    # failure the installed 7B shows on "hi", "howdy" and "good morning", and
-    # it is measured here so a run cannot pass on translation alone.
     _ECHO_PROMPTS = [
         "hi", "hey", "hello", "hi there", "howdy", "good morning",
         "yo", "hey there", "morning", "hello there", "how's it going?",
@@ -421,7 +331,6 @@ else:
             "answers": [{"q": p, "a": h[:160]} for p, h in zip(echo_prompts, hyps)],
         }
 
-    # does it deny being Archer?
     persona_probes = jload(PROC / "persona_probes.json") if (PROC / "persona_probes.json").exists() else []
     if persona_probes:
         _denial = re.compile(r"\b(no|not|never|neither)\b", re.I)
@@ -434,7 +343,6 @@ else:
                 "answers": [{"q": q, "a": h[:200]} for q, h in zip(persona_probes, hyps)],
             }
 
-    # perplexity on held-out Cree
     @torch.no_grad()
     def perplexity(texts: list[str], use_adapters: bool) -> float:
         model.eval()
@@ -450,21 +358,10 @@ else:
                 losses.append(float(out.loss))
         return float(math.exp(np.mean(losses))) if losses else float("nan")
 
-
     ppl_texts = [r["text"] for r in test_sents]
     results["tuned"]["perplexity"] = round(perplexity(ppl_texts, True), 3)
     results["base"]["perplexity"] = round(perplexity(ppl_texts, False), 3)
 
-    # the bar: the best score measured before this model
-    # The old app was not one model. It was a general model, a separate Cree
-    # model and a retrieval index, with a router choosing between them. A single
-    # model that replaces all three has to beat the best of those pieces on each
-    # job, so the bar is computed here instead of assumed: for every measure, the
-    # strongest score this run actually measured from an older part, and the gap
-    # to this model. Only the base and, when `--external-model` is given, that
-    # model enter the comparison. The separate Cree model is not in the bar
-    # unless it was scored too, and `bar_from` says which one set it, so the
-    # table cannot pass an unmeasured model off as beaten.
     _ext = results.get("external") if isinstance(results.get("external"), dict) else None
     _ext_ok = bool(_ext and "en_cr" in _ext)
 
@@ -488,8 +385,6 @@ else:
             _ext["cr_en"]["chrf++"] if _ext_ok else None),
     ]
     if results["tuned"]["en_cr"].get("script_share") is not None:
-        # Measured as SRO share, so higher is better and the bar is the base
-        # model's own tendency to answer in the script it was asked for.
         bars.append(bar("EN -> CRK", "SRO share",
                         1 - results["tuned"]["en_cr"]["script_share"],
                         1 - results["base"]["en_cr"].get("script_share", 0)))
@@ -509,9 +404,6 @@ else:
                     results["base"]["perplexity"], higher=False))
 
     if "echo" in results["tuned"]:
-        # A greeting is answered, never copied. This is an absolute gate, not a
-        # comparison with the base model, because a base model that also echoes
-        # is not a bar worth clearing.
         _echo_rate = results["tuned"]["echo"]["rate"]
         bars.append({"task": "Conversation", "measure": "echo rate",
                      "tuned": _echo_rate, "bar": 0.0, "bar_from": "gate",
@@ -525,25 +417,21 @@ else:
         "verdict": f"meets or beats the best measured score on {met} of {len(bars)} measures",
     }
 
-    # latency, measured rather than guessed
     def latency(prompt: str, n: int = 32) -> float:
         start = time.time()
         generate([prompt], n, batch_size=1, use_adapters=True)
         return round((time.time() - start) / n, 4)
 
-
     results["tuned"]["seconds_per_token"] = latency(en_prompts[0])
 
     jdump(OUT / "creebench_report.json", results)
 
-    # print the table
     def row(name: str, base: dict, tuned: dict, keys: list[str]) -> str:
         parts = [f"{name:22s}"]
         for key in keys:
             b, t = base.get(key, float("nan")), tuned.get(key, float("nan"))
             parts.append(f"{b:8.3f} -> {t:8.3f}")
         return "  ".join(parts)
-
 
     print("\n" + "=" * 78)
     print(f"{'CreeBench':22s}  {'base':>8s}    {'tuned':>8s}   (higher is better, except PPL)")
@@ -592,7 +480,6 @@ else:
         print(f"  {_h2h['verdict']}")
     print("=" * 78)
 
-    # figure
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(1, 3, figsize=(13, 3.6))

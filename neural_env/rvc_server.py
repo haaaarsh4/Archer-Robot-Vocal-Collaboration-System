@@ -14,32 +14,6 @@ torch.load = _patched_torch_load
 
 import os as _os
 
-# HOW MANY THREADS, and this is the single number that decides whether Live
-# mode can keep up with the track at all.
-#
-# It used to be cpu_count - 2, on the reasoning that most of the machine is
-# the right answer for a neural net. Measured on a 16-core machine converting
-# the SAME 8 s chunk (the length the page streams), torch's own conversion
-# time was:
-#
-#     threads=4   7.72s   0.97x real time
-#     threads=6   6.74s   0.84x
-#     threads=8   7.10s   0.89x
-#     threads=10  6.92s   0.87x
-#     threads=14  8.84s   1.11x   <- what cpu_count - 2 was doing here
-#
-# More threads than cores' worth of real parallelism makes it SLOWER: this
-# model is a stack of small conv1d layers whose per-op work is too small to
-# pay for the thread pool's own coordination, so the extra threads spin and
-# contend (and that is before the app server and the browser are on the same
-# machine). At 1.11x the conversion can never out-run playback, so the streamed
-# line falls behind, the page skips a phrase to catch up, and the listener
-# hears the robot drop out -- the interruption is a thread count, not a
-# scheduling bug. At 0.84-0.89x the line stays ahead of the track.
-#
-# Half the cores, capped at 8, which sits in the flat part of that curve
-# without depending on this machine's exact core count. RVC_TORCH_THREADS
-# overrides it for anyone who wants to re-measure on their own hardware.
 _threads = int(_os.environ.get("RVC_TORCH_THREADS") or 0)
 if _threads <= 0:
     _threads = max(4, min(8, (_os.cpu_count() or 8) // 2))
@@ -86,18 +60,15 @@ def _load_config() -> dict:
     with open(CONFIG_PATH) as f:
         return yaml.safe_load(f)
 
-
 def _resolve_asset_path(p: str, project_root: str) -> str:
     if not p:
         return p
     return p if os.path.isabs(p) else os.path.normpath(os.path.join(project_root, p))
 
-
 def _per_voice(value, i, default):
     if isinstance(value, list):
         return float(value[i]) if i < len(value) else default
     return float(value) if value is not None else default
-
 
 def _load_voices():
     global _model_paths, _index_paths, _rmvpe
@@ -116,9 +87,6 @@ def _load_voices():
     rms_mix_rate = float(ncfg.get("rms_mix_rate", 0.25))
     pad_seconds = float(ncfg.get("pad_seconds", 1.0))
     filter_radius = int(ncfg.get("filter_radius", 3))
-    # The post-conversion clarity stage every voice shares (see
-    # voice_clarity.py). Read once here and handed to each conversion, so the
-    # behaviour is identical for a live chunk and a whole-track render.
     clarity_cfg = ncfg.get("clarity", {}) or {}
     clarity = {
         "presence_match": bool(clarity_cfg.get("presence_match", True)),
@@ -156,15 +124,6 @@ def _load_voices():
             _voice_params.append(None)
             continue
         index_path = _index_paths[i] if i < len(_index_paths) else None
-        # A CONFIGURED-BUT-MISSING INDEX MUST SAY SO. The retrieval index is what
-        # keeps a voice sounding like the checkpoint it was trained from: with
-        # the file gone, this pipeline silently drops to index_rate 0 and the
-        # voice comes back duller and less like itself, with no error anywhere
-        # and nothing on the page to notice -- which reads as "the model got
-        # worse overnight". That is exactly what happened here: the RVC log
-        # folders holding these indexes were deleted, the configured paths were
-        # symlinks into them, and every voice with a slot quietly ran without
-        # one. One line of output costs nothing and names the cause.
         if index_path and not os.path.exists(index_path):
             print(f"[WARN] Model {i + 1} (voice {i}): its retrieval index is configured but "
                   f"missing at '{index_path}'. This voice will run at index_rate 0 and sound "
@@ -196,7 +155,6 @@ def _load_voices():
             _load_errors.append(str(e))
             _voice_params.append(None)
 
-
 def _warm_up_voice(index, voice, index_rate, protect, rms_mix_rate, pad_seconds):
     try:
         dummy = (np.random.randn(8000).astype(np.float32)) * 0.001
@@ -205,8 +163,6 @@ def _warm_up_voice(index, voice, index_rate, protect, rms_mix_rate, pad_seconds)
             dummy, 16000, _rmvpe,
             f0_up_key=0.0, index_rate=index_rate, protect=protect,
             rms_mix_rate=rms_mix_rate, pad_seconds=min(pad_seconds, 0.3),
-            # Warming the graph is the point; the clarity stage on a noise
-            # burst would only add time to startup.
             clarity={"presence_match": False},
         )
         elapsed_ms = (time.perf_counter() - start) * 1000
@@ -215,14 +171,12 @@ def _warm_up_voice(index, voice, index_rate, protect, rms_mix_rate, pad_seconds)
     except Exception as e:
         print(f"[WARN] Model {index + 1} (voice {index}) warm-up failed (non-fatal): {e}")
 
-
 @app.on_event("startup")
 def startup():
     print(f"Loading neural voices from config: {os.path.abspath(CONFIG_PATH)}")
     _load_voices()
     loaded = sum(1 for v in _voices if v is not None)
     print(f"Neural sidecar ready: {loaded}/{len(_voices)} voice(s) loaded.")
-
 
 @app.get("/health")
 def health():
@@ -251,14 +205,11 @@ def health():
         "torch_version": torch.__version__,
     }
 
-
 class _InferenceBusy(Exception):
     pass
 
-
 class _InferenceTimedOut(Exception):
     pass
-
 
 def _run_conversion(voice, audio, in_sr, params, pad_seconds_override, transpose_override, wait):
     if wait:
@@ -288,7 +239,6 @@ def _run_conversion(voice, audio, in_sr, params, pad_seconds_override, transpose
     finally:
         _inference_lock.release()
 
-
 @app.post("/convert")
 async def convert(
     file: UploadFile = File(...),
@@ -301,13 +251,6 @@ async def convert(
     if not _voices:
         return JSONResponse({"error": "no voices loaded"}, status_code=503)
 
-    # AN OUT-OF-RANGE INDEX IS AN ERROR, NOT THE NEXT VOICE ALONG. This used to
-    # be `_voices[voice_index % len(_voices)]`, which is how a panel that still
-    # offered a model the sidecar had not loaded (a stale sidecar, or a main app
-    # whose config.yaml has more entries than the running sidecar) could ask for
-    # Model 3 and be answered by Model 1 -- audibly the wrong voice, with no
-    # error anywhere. Refusing is the accurate answer, and the page now disables a
-    # slot the running sidecar does not have.
     if voice_index < 0 or voice_index >= len(_voices):
         return JSONResponse(
             {"error": f"voice_index {voice_index} is out of range: this sidecar loaded "
@@ -352,7 +295,6 @@ async def convert(
         import traceback
         traceback.print_exc()
         return JSONResponse({"error": f"conversion failed: {e}"}, status_code=500)
-
 
 if __name__ == "__main__":
     port = int(os.environ.get("RVC_SIDECAR_PORT", 8801))

@@ -21,7 +21,6 @@ class PositionalEncoding(nn.Module):
         x = x + self.pe[:, :x.size(1)]
         return self.dropout(x)
 
-
 class TransformerMT(nn.Module):
     def __init__(self, vocab_size: int, d_model: int = 256, nhead: int = 4,
                  num_encoder_layers: int = 3, num_decoder_layers: int = 3,
@@ -42,7 +41,7 @@ class TransformerMT(nn.Module):
         self.output_proj = nn.Linear(d_model, vocab_size)
 
     def make_pad_mask(self, x: torch.Tensor) -> torch.Tensor:
-        return x == PAD_ID  # (batch, seq) True where padding
+        return x == PAD_ID
 
     def encode(self, src: torch.Tensor):
         src_pad_mask = self.make_pad_mask(src)

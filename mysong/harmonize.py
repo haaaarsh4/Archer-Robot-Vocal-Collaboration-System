@@ -1,31 +1,3 @@
-"""Choose chords for a melody.
-
-This is the part of MySong (Simon, Morris & Basu, CHI 2008) the paper describes
-as a hidden Markov model over one chord per measure, decoded with Viterbi, with
-the key found by trying all twelve and keeping the most likely.  Everything
-below is a strict superset of that:
-
-* **Semi-Markov durations.**  A chord may last one, two, three, four, six,
-  eight, twelve or sixteen beats instead of exactly one bar.  The duration
-  prior is learned from the corpus and conditioned on the meter, so 3/4 and
-  6/8 do not inherit 4/4's habits.  MySong's fixed measure is available by
-  setting ``style.durations=(4,)``.
-* **Joint key and mode search.**  24 hypotheses, not 12, each scored by its
-  Viterbi likelihood plus a Krumhansl-Schmuckler prior.  Relative major and
-  minor share a key signature but not a chord vocabulary, so treating them
-  separately fixes a real class of MySong errors.
-* **Soft, metric-weighted chroma.**  Notes are not rounded to the nearest
-  semitone before they reach the model; the likelihood uses the same soft
-  features the corpus was trained on.
-* **Calibrated uncertainty.**  Forward-backward on the semi-Markov model gives
-  a posterior over chords for every decoded span, so the UI can offer
-  alternatives with real probabilities rather than pretending the MAP path is
-  certain.
-
-The decoder is exact: no beam, no sampling.  The search space is small enough
-that a modern CPU answers in well under a second for a three-minute song.
-"""
-
 from __future__ import annotations
 
 import math
@@ -56,35 +28,11 @@ from mysong.theory import (
 
 _EPS = 1e-12
 
-# A span's tagger log-likelihood sums one term per beat, but beat-level errors
-# are correlated, so the raw sum turns every long chord into a 100% certainty.
-# This per-beat temperature was chosen on the dev split so mean confidence
-# tracks accuracy instead of saturating (test: 0.62 mean chosen confidence
-# against 0.53 core accuracy).  It affects the reported confidence only, never
-# the Viterbi path.
 _CONFIDENCE_TEMPERATURE_PER_BEAT = 10.0
 
 
-# #
-# Public result types
-# #
-
 @dataclass
 class Style:
-    """Controls that correspond to MySong's sliders, plus a few we added.
-
-    ``observation_weight`` is MySong's "jazz factor": higher values make the
-    chords follow the melody's notes more literally (and accept odder
-    progressions); lower values favour conventional progressions.
-
-    ``density`` is a harmonic-density control, like AutoHarmonizer's (Wu et al.,
-    2024): above 1.0 the duration prior sharpens toward common short chords,
-    below 1.0 it flattens toward long, slow harmony.
-
-    ``color`` controls extensions (6ths, 7ths, 9ths): 0 gives plain triads,
-    1 lets the corpus statistics choose freely.
-    """
-
     observation_weight: float = 5.0
     transition_weight: float = 1.0
     density: float = 1.0
@@ -94,27 +42,13 @@ class Style:
     class_prior_correction: float = 0.5
     mode_prior_weight: float = 1.0
     key_weight: float = 8.0
-    #: Weight on the 24-way key classifier's log-probability.  Large enough
-    #: that the classifier's top key normally wins; the HMM can only override
-    #: it when the two candidates are nearly tied.
     key_classifier_weight: float = 400.0
     key_candidates: int = 6
     min_duration: float = 1.0
     max_duration: float = 4.0
     durations: tuple[float, ...] | None = None
-    #: Log bonus added for every chord change.  The duration prior is a
-    #: per-chord distribution, so without a change term a decoder prefers a
-    #: few long chords (fewer draws from the distribution).  This restores
-    #: the corpus's harmonic rhythm; 0 is the neutral maximum-likelihood
-    #: setting, positive values change chords more often.
     change_bonus: float = 0.0
-    #: Temperature on the duration distribution, separate from ``density``.
-    #: 1.0 leaves the learned distribution untouched.
     duration_weight: float = 1.0
-    #: Scale on the neural tagger's log-probabilities.  The tagger emits a
-    #: distribution per beat; sum over a span.  12 is the calibrated value
-    #: found on the dev split (it makes the emission outweigh the duration
-    #: prior without drowning the transition model).
     tagger_weight: float = 12.0
 
     def validated(self) -> "Style":
@@ -138,12 +72,10 @@ class Style:
             tagger_weight=max(0.0, float(self.tagger_weight)),
         )
 
-
 @dataclass
 class ChordAlternative:
     chord: Chord
     probability: float
-
 
 @dataclass
 class ChordSegment:
@@ -176,7 +108,6 @@ class ChordSegment:
                 for alt in self.alternatives
             ]
         return payload
-
 
 @dataclass
 class Harmonization:
@@ -227,11 +158,6 @@ class Harmonization:
             "warnings": list(self.warnings),
         }
 
-
-# #
-# Small helpers
-# #
-
 def _phase_bucket(beat: float, beats_per_bar: float) -> int:
     phase = float(beat) % float(beats_per_bar)
     if phase < 1e-6 or abs(phase - beats_per_bar) < 1e-6:
@@ -240,13 +166,11 @@ def _phase_bucket(beat: float, beats_per_bar: float) -> int:
         return 1
     return 2
 
-
 def _logsumexp(values: np.ndarray, axis: int = 0) -> np.ndarray:
     top = np.max(values, axis=axis, keepdims=True)
     top = np.where(np.isfinite(top), top, 0.0)
     out = np.log(np.sum(np.exp(values - top), axis=axis, keepdims=True) + _EPS) + top
     return np.squeeze(out, axis=axis)
-
 
 def _softmax(values: Sequence[float]) -> np.ndarray:
     array = np.asarray(values, dtype=np.float64)
@@ -257,30 +181,21 @@ def _softmax(values: Sequence[float]) -> np.ndarray:
     total = exp.sum()
     return exp / total if total > 0 else np.full_like(exp, 1.0 / len(exp))
 
-
-# #
-# The decoder
-# #
-
 @dataclass
 class _Decoded:
     key: Key
     tonic: int
     mode_index: int
-    segments: list[tuple[int, int, int]]  # (start_beat, end_beat, state)
+    segments: list[tuple[int, int, int]]
     score: float
     alpha: np.ndarray | None = None
     beta: np.ndarray | None = None
     log_transition: np.ndarray | None = None
 
-
 class Harmonizer:
-    """Exact semi-Markov decoder over the 60 core triads."""
-
     def __init__(self, model: MySongModel) -> None:
         self.model = model
 
-    # -- public API ------------------------------------------------------ #
     def harmonize(
         self,
         melody: Melody | Sequence[NoteEvent],
@@ -310,8 +225,6 @@ class Harmonizer:
         total = float(total_beats or melody.total_beats)
         if total < 1.0:
             raise ValueError("melody is too short to harmonize")
-        # The decoder works on whole beats; pad the chroma so the last partial
-        # beat is still observable.
         horizon = int(math.ceil(total))
         if melody.total_beats < horizon:
             pad = horizon - melody.total_beats
@@ -328,11 +241,6 @@ class Harmonizer:
             )
         horizon = min(horizon, int(melody.total_beats))
 
-        # Candidate keys.  A trained 24-way classifier on global chroma is a
-        # much stronger proposal than Krumhansl-Schmuckler (88% versus 55%
-        # exact on held-out OpenEWLD), but it can still be wrong.  Decode its
-        # top few and let the sequence likelihood arbitrate only when their
-        # classifier scores are close.
         key_log_probabilities: dict[int, float] = {}
         if key is not None:
             candidates = [parse_key(key) if isinstance(key, str) else key]
@@ -343,18 +251,12 @@ class Harmonizer:
                 log_probs = classifier.predict_log_proba(absolute)
                 order = np.argsort(log_probs)[::-1][: style.key_candidates]
                 candidates = [key_from_index(int(index)) for index in order]
-                # Keep every key's log-probability, not just the shortlist: the
-                # parallel-mode candidate added below must pay the same prior
-                # as any other key, otherwise it can win purely because it was
-                # exempt from the classifier penalty.
                 key_log_probabilities = {
                     int(index): float(log_probs[index]) for index in range(len(log_probs))
                 }
             else:
                 ranked = key_scores(absolute)
                 candidates = [candidate for candidate, _ in ranked[: style.key_candidates]]
-            # Make sure the parallel mode of the strongest tonic is present;
-            # relative major/minor confusion is the classic failure mode.
             if candidates:
                 extra = [
                     Key(candidates[0].tonic, "major" if candidates[0].mode == "minor" else "minor")
@@ -398,10 +300,6 @@ class Harmonizer:
         if not segments:
             raise ValueError("the model produced no chords")
 
-        # Key confidence.  The trained classifier gives a real 24-way
-        # distribution; use it directly rather than turning hugely scaled
-        # Viterbi scores into a fake posterior.  A model without the key
-        # classifier falls back to a temperature-scaled ranking.
         classifier = self.model.key_classifier
         if key is None and classifier is not None:
             log_probs = classifier.predict_log_proba(melody.global_chroma())
@@ -436,7 +334,6 @@ class Harmonizer:
             warnings=warnings,
         )
 
-    # -- observation potential ------------------------------------------ #
     def _observe(
         self,
         melody: Melody,
@@ -447,7 +344,6 @@ class Harmonizer:
         tonic: int,
         style: Style,
     ) -> np.ndarray:
-        """Log-potential of the melody over ``[start, end)`` for all 60 states."""
         tagger = getattr(self.model, "tagger", None)
         if tagger is not None:
             return style.tagger_weight * tagger.log_span(
@@ -465,7 +361,6 @@ class Harmonizer:
         vector = vector[[(pc + int(tonic)) % 12 for pc in range(12)]]
         return style.observation_weight * (self.model.observation @ vector)
 
-    # -- fixed-grid baseline --------------------------------------------- #
     def harmonize_fixed_bars(
         self,
         melody: Melody | Sequence[NoteEvent],
@@ -475,11 +370,6 @@ class Harmonizer:
         beats_per_bar: float | None = None,
         tempo_bpm: float | None = None,
     ) -> Harmonization:
-        """MySong's original model: exactly one chord per bar, Viterbi.
-
-        This exists so the evaluation harness can compare the flexible-rhythm
-        decoder against the paper's fixed-measure model on the same features.
-        """
         style = (style or Style()).validated()
         tagger = getattr(self.model, "tagger", None)
         if tagger is not None:
@@ -533,7 +423,6 @@ class Harmonizer:
             key_posterior={key_obj.name(): 1.0},
         )
 
-    # -- decode one key -------------------------------------------------- #
     def _duration_indices(self, style: Style, horizon: int) -> list[int]:
         indices = []
         for index, duration in enumerate(self.model.durations):
@@ -547,7 +436,6 @@ class Harmonizer:
                 continue
             indices.append(index)
         if not indices:
-            # Fall back to whatever fits, so a very short take still decodes.
             indices = [int(np.argmin(np.abs(self.model.durations - min(1.0, horizon))))]
         return indices
 
@@ -555,15 +443,6 @@ class Harmonizer:
     def _segment_lengths(
         end: int, horizon: int, duration_indices: Sequence[int], durations: np.ndarray
     ) -> list[tuple[int, int]]:
-        """Candidate (actual length, duration-class index) for a segment ending at ``end``.
-
-        A song rarely ends on a multiple of its harmonic rhythm -- a 67-beat
-        take cannot be tiled by four-beat chords.  MySong's fixed grid hid
-        this by always rounding up to a whole measure; a flexible decoder
-        must instead allow the final chord to be shorter than its prior
-        duration.  Only the tail is truncated, so ordinary spans keep exact
-        duration semantics and the back-pointer stays unambiguous.
-        """
         options: list[tuple[int, int]] = []
         for index in duration_indices:
             nominal = int(round(float(durations[index])))
@@ -631,7 +510,7 @@ class Harmonizer:
                 previous = dp[start]
                 if not np.isfinite(previous).any():
                     continue
-                candidates = previous[:, None] + log_transition  # (prev, cur)
+                candidates = previous[:, None] + log_transition
                 best_previous = np.argmax(candidates, axis=0)
                 values = (
                     candidates[best_previous, np.arange(n_states)]
@@ -663,7 +542,7 @@ class Harmonizer:
             state = previous_state
             guard += 1
         segments.reverse()
-        if position != 0:  # pragma: no cover - defensive
+        if position != 0:  # pragma: no cover
             raise RuntimeError("Viterbi path did not reach the start")
         return _Decoded(
             key=key,
@@ -674,7 +553,6 @@ class Harmonizer:
             log_transition=log_transition,
         )
 
-    # -- posteriors ------------------------------------------------------ #
     def _forward_backward(
         self,
         melody: Melody,
@@ -722,14 +600,10 @@ class Harmonizer:
                     alpha[end] = np.logaddexp(
                         alpha[end], values + obs + allowed + segment_prior
                     )
-        # alpha[T] is the evidence (before the end distribution).
 
         beta = np.full((horizon + 1, n_states), -np.inf, dtype=np.float64)
         beta[horizon] = model.end[decoded.mode_index]
         for start in range(horizon - 1, -1, -1):
-            # Beta needs every segment that could *start* here, including a
-            # truncated final chord whose actual length is not a duration
-            # class.  Enumerate by end position so the two passes agree.
             for end in range(start + 1, min(horizon, start + int(max(model.durations))) + 1):
                 options = self._segment_lengths(end, horizon, duration_indices, model.durations)
                 matching = [index for length, index in options if length == end - start]
@@ -760,7 +634,6 @@ class Harmonizer:
         style: Style,
         melody: Melody,
     ) -> np.ndarray:
-        """Posterior over the 60 core chords for one fixed span."""
         model = self.model
         assert decoded.alpha is not None and decoded.beta is not None
         log_transition = decoded.log_transition
@@ -793,7 +666,6 @@ class Harmonizer:
         total = probabilities.sum()
         return probabilities / total if total > 0 else np.full(60, 1.0 / 60.0)
 
-    # -- result assembly ------------------------------------------------- #
     def _build_segments(
         self,
         melody: Melody,
@@ -802,7 +674,6 @@ class Harmonizer:
         style: Style,
     ) -> list[ChordSegment]:
         raw = list(decoded.segments)
-        # Adjacent spans with the same chord are one chord.
         merged: list[list[int]] = []
         for start, end, state in raw:
             if merged and merged[-1][2] == state and merged[-1][1] == start:
@@ -851,8 +722,6 @@ class Harmonizer:
         core_quality = chord.core_quality
         table = self.model.extension.get(f"{mode}:{core_quality}")
         candidates: list[tuple[str, float]] = []
-        # Confidence is the core-chord posterior, so it must not be replaced
-        # by 1.0 just because this branch cannot colour the chord.
         confidence = (
             float(core_posterior[int(state)]) if core_posterior is not None else 1.0
         )
@@ -870,7 +739,7 @@ class Harmonizer:
         for index, quality in enumerate(self.model.extension_qualities):
             if core_of(quality) != core_quality:
                 continue
-            if quality in ("5", "m11"):  # thin or unusable in this context
+            if quality in ("5", "m11"):
                 continue
             full = Chord(chord.root, quality)
             core_pcs = set(Chord(chord.root, core_quality).pitch_classes(False))
@@ -892,11 +761,6 @@ class Harmonizer:
         ]
         return Chord(chord.root, best_quality), alternatives, confidence
 
-
-# #
-# Convenience functions
-# #
-
 def harmonize(
     melody: Melody | Sequence[NoteEvent],
     model: MySongModel,
@@ -914,13 +778,11 @@ def harmonize(
         tempo_bpm=tempo_bpm,
     )
 
-
 def chords_for_bars(
     harmony: Harmonization,
     beats_per_bar: float,
     bars: int,
 ) -> list[Chord | None]:
-    """One chord per bar, for a lead-sheet display or an arrangement grid."""
     out: list[Chord | None] = []
     for bar in range(bars):
         start = bar * beats_per_bar

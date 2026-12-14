@@ -1,54 +1,21 @@
-"""Music-theory primitives used by the MySong harmonizer.
-
-Everything in this module is deterministic, dependency-free (apart from the
-standard library) and written in pitch classes (0 = C .. 11 = B).  Octaves only
-appear when we need to place notes in a register, which is the renderer's job.
-
-The vocabulary separates two things:
-
-``core`` qualities
-    The five triads MySong (Simon, Morris & Basu, CHI 2008) models:
-    major, minor, diminished, augmented and suspended.  A chord's *core*
-    is what the statistical model predicts, because that is the level at
-    which a lead-sheet corpus has enough data to estimate transitions.
-
-``quality``
-    The full chord symbol, including sevenths, sixths and ninths.  The
-    decoder predicts a core triad and :mod:`mysong.accompaniment` colours it
-    with an extension that fits the melody and the style.
-"""
-
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-# #
-# Pitch classes
-# #
 
 SHARP_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 FLAT_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
 
-#: Krumhansl & Kessler (1982) key profiles.  Used for the key prior, never as
-#: the chord model itself.
 KK_MAJOR = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
 KK_MINOR = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
 
 
 def pc_name(pc: int, *, prefer_flats: bool = False) -> str:
-    """Return the name of a pitch class (mod 12)."""
     return (FLAT_NAMES if prefer_flats else SHARP_NAMES)[int(pc) % 12]
 
-
 def spell_pc(pc: int, key: "Key | None" = None) -> str:
-    """Spell a pitch class the way musicians write it in ``key``.
-
-    Flat keys get flats, sharp keys get sharps.  C and A minor are the
-    ambiguous case: pop/jazz lead sheets there use Bb/Eb/Ab/Db far more often
-    than A#/D#/G#/C#, but F# rather than Gb, so 6 stays sharp.
-    """
     if key is None:
         return pc_name(pc)
     fifths = key_fifths(key.tonic, key.mode)
@@ -58,9 +25,7 @@ def spell_pc(pc: int, key: "Key | None" = None) -> str:
         return pc_name(pc, prefer_flats=False)
     return pc_name(pc, prefer_flats=int(pc) % 12 in (1, 3, 8, 10))
 
-
 def pc_from_name(name: str) -> int:
-    """Parse a note name such as ``C#``, ``Bb``, ``F`` or ``G##``."""
     text = name.strip()
     if not text:
         raise ValueError("empty note name")
@@ -79,41 +44,22 @@ def pc_from_name(name: str) -> int:
             raise ValueError(f"bad accidental in {name!r}")
     return base % 12
 
-
 def fifths_distance(a: int, b: int) -> int:
-    """Signed circle-of-fifths distance from pitch class ``a`` to ``b``.
-
-    ``+1`` means a perfect fifth up, ``-1`` a perfect fifth down.  The result
-    is in ``[-6, 5]`` and is the feature the transition back-off uses: root
-    motion by fifths is the strongest regularity in tonal harmony.
-    """
     return ((int(b) - int(a)) * 7 + 6) % 12 - 6
 
-
 def key_fifths(tonic: int, mode: str) -> int:
-    """Signed key-signature count in ``[-7, 7]`` for display/spelling."""
     tonic = int(tonic) % 12
     relative = (tonic + 3) % 12 if mode == "minor" else tonic
-    # pitch class -> fifths position on the line of fifths
     table = {0: 0, 7: 1, 2: 2, 9: 3, 4: 4, 11: 5, 6: 6,
              5: -1, 10: -2, 3: -3, 8: -4, 1: -5}
     return table[relative]
 
-
 def metric_weight(offset_quarters: float, beats_per_bar: float = 4.0) -> float:
-    """Salience of a position inside a bar.
-
-    Downbeats are the most informative place to hear a chord tone, off-beats
-    the least.  The values are multipliers on a melody note's duration when it
-    is accumulated into an observation vector; they are learned indirectly,
-    since the same weighting is applied to the training corpus.
-    """
     if beats_per_bar <= 0:
         beats_per_bar = 4.0
     position = float(offset_quarters) % beats_per_bar
     if abs(position) < 1e-6 or abs(position - beats_per_bar) < 1e-6:
         return 1.6
-    # Half-bar, then any other beat, then the off-beats.
     half = beats_per_bar / 2.0
     if abs(position - half) < 1e-6:
         return 1.25
@@ -121,12 +67,6 @@ def metric_weight(offset_quarters: float, beats_per_bar: float = 4.0) -> float:
         return 1.0
     return 0.55
 
-
-# #
-# Chord qualities
-# #
-
-#: Full quality name -> semitone intervals above the root.
 QUALITY_INTERVALS: dict[str, tuple[int, ...]] = {
     "maj": (0, 4, 7),
     "min": (0, 3, 7),
@@ -155,8 +95,6 @@ QUALITY_INTERVALS: dict[str, tuple[int, ...]] = {
     "m11": (0, 2, 3, 5, 7, 10),
 }
 
-#: The five triads the MySong model predicts.  Order is the state order used
-#: by every saved model, so do not reorder these.
 CORE_QUALITIES: tuple[str, ...] = ("maj", "min", "dim", "aug", "sus")
 CORE_INTERVALS: dict[str, tuple[int, ...]] = {
     "maj": (0, 4, 7),
@@ -166,7 +104,6 @@ CORE_INTERVALS: dict[str, tuple[int, ...]] = {
     "sus": (0, 5, 7),
 }
 
-#: Full quality -> core triad.
 CORE_OF_QUALITY: dict[str, str] = {
     "maj": "maj", "min": "min", "dim": "dim", "aug": "aug",
     "sus2": "sus", "sus4": "sus", "7sus4": "sus", "9sus4": "sus",
@@ -178,7 +115,6 @@ CORE_OF_QUALITY: dict[str, str] = {
     "m7b5": "dim", "dim7": "dim",
 }
 
-#: music21 chord-kind strings (``ChordSymbol.chordKind``) -> full quality.
 MUSIC21_KIND_TO_QUALITY: dict[str, str] = {
     "major": "maj",
     "minor": "min",
@@ -206,7 +142,6 @@ MUSIC21_KIND_TO_QUALITY: dict[str, str] = {
     "augmented-ninth": "aug",
 }
 
-#: Symbols used when printing.  The empty string is the major triad.
 QUALITY_SYMBOL: dict[str, str] = {
     "maj": "", "min": "m", "dim": "dim", "aug": "aug",
     "sus2": "sus2", "sus4": "sus4", "5": "5",
@@ -217,7 +152,6 @@ QUALITY_SYMBOL: dict[str, str] = {
     "9sus4": "9sus4", "m11": "m11",
 }
 
-#: Common textual spellings accepted by :func:`parse_quality`.
 _QUALITY_ALIASES: dict[str, str] = {
     "": "maj", "M": "maj", "maj": "maj", "major": "maj",
     "m": "min", "min": "min", "major-minor": "mMaj7",
@@ -240,7 +174,6 @@ _QUALITY_ALIASES: dict[str, str] = {
 
 
 def parse_quality(text: str) -> str:
-    """Normalise a quality spelling to a key of :data:`QUALITY_INTERVALS`."""
     token = (text or "").strip()
     if token in _QUALITY_ALIASES:
         return _QUALITY_ALIASES[token]
@@ -251,32 +184,22 @@ def parse_quality(text: str) -> str:
         return token
     raise ValueError(f"unknown chord quality: {text!r}")
 
-
 def core_of(quality: str) -> str:
-    """Return the MySong triad of a full quality."""
     if quality in CORE_INTERVALS:
         return quality
     try:
         return CORE_OF_QUALITY[quality]
-    except KeyError as exc:  # pragma: no cover - defensive
+    except KeyError as exc:  # pragma: no cover
         raise ValueError(f"no core triad for quality {quality!r}") from exc
 
-
 def quality_from_semitones(semitones: Iterable[int]) -> str:
-    """Best full quality for a set of intervals (used by the chord parser)."""
     wanted = frozenset(int(s) % 12 for s in semitones)
     if not wanted:
         return "maj"
-    # Prefer smaller chord symbols when several interpretations fit.
     for name in sorted(QUALITY_INTERVALS, key=lambda n: len(QUALITY_INTERVALS[n])):
         if frozenset(QUALITY_INTERVALS[name]) == wanted:
             return name
     return "maj"
-
-
-# #
-# Chords
-# #
 
 _CHORD_RE = re.compile(
     r"^\s*([A-Ga-g])([#b\u266f\u266d-]?)\s*(.*?)\s*(?:/\s*([A-Ga-g])([#b\u266f\u266d-]?)\s*)?$"
@@ -285,8 +208,6 @@ _CHORD_RE = re.compile(
 
 @dataclass(frozen=True, order=True)
 class Chord:
-    """A chord symbol: root pitch class, quality and optional bass."""
-
     root: int
     quality: str = "maj"
     bass: int | None = None
@@ -298,10 +219,8 @@ class Chord:
         if self.bass is not None:
             object.__setattr__(self, "bass", int(self.bass) % 12)
 
-    # -- structure ------------------------------------------------------- #
     @property
     def core(self) -> "Chord":
-        """The triad this chord reduces to (bass is preserved)."""
         return Chord(self.root, core_of(self.quality), self.bass)
 
     @property
@@ -324,17 +243,15 @@ class Chord:
     def is_diatonic(self, key: "Key") -> bool:
         return all(pc in key.scale_pcs() for pc in self.pitch_classes(False))
 
-    # -- names ----------------------------------------------------------- #
     def figure(self, key: "Key | None" = None) -> str:
         text = spell_pc(self.root, key) + QUALITY_SYMBOL[self.quality]
         if self.bass is not None and self.bass != self.root:
             text += "/" + spell_pc(self.bass, key)
         return text
 
-    def __str__(self) -> str:  # pragma: no cover - convenience
+    def __str__(self) -> str:  # pragma: no cover
         return self.figure()
 
-    # -- transformations -------------------------------------------------- #
     def transpose(self, semitones: int) -> "Chord":
         return Chord(
             (self.root + semitones) % 12,
@@ -346,7 +263,6 @@ class Chord:
         return Chord(self.root, self.quality, bass)
 
     def simplified(self) -> "Chord":
-        """Drop the bass note and extensions, keeping the core triad."""
         return Chord(self.root, self.core_quality)
 
     @classmethod
@@ -362,26 +278,17 @@ class Chord:
             bass = pc_from_name(bass_letter + (bass_acc or ""))
         return cls(root, quality, bass)
 
-
 def core_chords() -> list[Chord]:
-    """All 60 core triads in model order (root-major, root-minor, ...)."""
     return [Chord(root, quality) for root in range(12) for quality in CORE_QUALITIES]
-
 
 def core_index(chord: Chord) -> int:
     root = chord.root % 12
     quality = chord.core_quality
     return root * len(CORE_QUALITIES) + CORE_QUALITIES.index(quality)
 
-
 def chord_from_core_index(index: int) -> Chord:
     root, quality = divmod(int(index), len(CORE_QUALITIES))
     return Chord(root, CORE_QUALITIES[quality])
-
-
-# #
-# Keys
-# #
 
 _MAJOR_STEPS = (0, 2, 4, 5, 7, 9, 11)
 _NATURAL_MINOR_STEPS = (0, 2, 3, 5, 7, 8, 10)
@@ -390,8 +297,6 @@ _HARMONIC_MINOR_STEPS = (0, 2, 3, 5, 7, 8, 11)
 
 @dataclass(frozen=True, order=True)
 class Key:
-    """A tonic pitch class plus ``"major"`` or ``"minor"``."""
-
     tonic: int
     mode: str = "major"
 
@@ -402,7 +307,6 @@ class Key:
             raise ValueError(f"unknown mode: {self.mode!r}")
         object.__setattr__(self, "mode", mode)
 
-    # -- scales ---------------------------------------------------------- #
     def scale_pcs(self, harmonic_minor: bool = False) -> frozenset[int]:
         if self.mode == "major":
             steps = _MAJOR_STEPS
@@ -411,7 +315,6 @@ class Key:
         return frozenset((self.tonic + s) % 12 for s in steps)
 
     def degree_pc(self, degree: int) -> int:
-        """Pitch class of scale degree ``1..7``."""
         steps = _MAJOR_STEPS if self.mode == "major" else _NATURAL_MINOR_STEPS
         return (self.tonic + steps[(int(degree) - 1) % 7]) % 12
 
@@ -426,7 +329,6 @@ class Key:
     def transpose(self, semitones: int) -> "Key":
         return Key((self.tonic + semitones) % 12, self.mode)
 
-    # -- names ----------------------------------------------------------- #
     def name(self) -> str:
         prefer_flats = key_fifths(self.tonic, self.mode) < 0
         base = pc_name(self.tonic, prefer_flats=prefer_flats)
@@ -435,9 +337,7 @@ class Key:
     def __str__(self) -> str:  # pragma: no cover
         return self.name()
 
-    # -- harmony --------------------------------------------------------- #
     def diatonic_triads(self) -> list[Chord]:
-        """The seven diatonic triads, in degree order."""
         qualities = ("maj", "min", "min", "maj", "maj", "min", "dim")
         if self.mode == "minor":
             qualities = ("min", "dim", "maj", "min", "min", "maj", "maj")
@@ -453,7 +353,6 @@ class Key:
         return [Chord(self.degree_pc(i + 1), qualities[i]) for i in range(7)]
 
     def roman(self, chord: Chord) -> str:
-        """Roman-numeral analysis, e.g. ``V7/vi`` is reported as ``V7`` on F#."""
         triads = self.diatonic_triads()
         core = chord.core
         for i, triad in enumerate(triads):
@@ -473,18 +372,14 @@ class Key:
                 if chord.bass is not None and chord.bass != chord.root:
                     numeral += "/" + pc_name(chord.bass)
                 return numeral
-        # Chromatic chord: name it relative to the tonic.
         return f"{pc_name(chord.root)}" + QUALITY_SYMBOL[chord.quality]
 
     def distance_to(self, other: "Key") -> int:
-        """Circle-of-fifths distance between two keys (mode included)."""
         if self.mode != other.mode:
-            return 6  # parallel/relative pairs are a special case
+            return 6
         return abs(fifths_distance(self.tonic, other.tonic))
 
-
 def parse_key(text: str) -> Key:
-    """Parse ``"C"``, ``"Am"``, ``"F# minor"``, ``"Bb major"`` ..."""
     raw = (text or "").strip()
     match = re.match(r"^([A-Ga-g][#b\u266f\u266d-]?)\s*(.*)$", raw)
     if not match:
@@ -499,15 +394,11 @@ def parse_key(text: str) -> Key:
         raise ValueError(f"cannot parse key mode: {text!r}")
     return Key(tonic, mode)
 
-
 def key_profile(key: Key) -> tuple[float, ...]:
-    """Krumhansl-Kessler profile rotated onto ``key``'s tonic."""
     source = KK_MAJOR if key.mode == "major" else KK_MINOR
     return tuple(source[(pc - key.tonic) % 12] for pc in range(12))
 
-
 def profile_correlation(chroma: Sequence[float], profile: Sequence[float]) -> float:
-    """Pearson correlation, returning 0 for a flat (silent) chroma."""
     import math
 
     x = [float(v) for v in chroma]
@@ -524,12 +415,10 @@ def profile_correlation(chroma: Sequence[float], profile: Sequence[float]) -> fl
     cov = sum((a - mx) * (b - my) for a, b in zip(x, y))
     return cov / math.sqrt(vx * vy)
 
-
 def estimate_key(
     chroma: Sequence[float],
     modes: Sequence[str] = ("major", "minor"),
 ) -> Key:
-    """Krumhansl-Schmuckler key estimate from a 12-bin chroma vector."""
     best = Key(0, "major")
     best_score = -2.0
     for mode in modes:
@@ -540,9 +429,7 @@ def estimate_key(
                 best, best_score = key, score
     return best
 
-
 def key_scores(chroma: Sequence[float], modes: Sequence[str] = ("major", "minor")) -> list[tuple[Key, float]]:
-    """All 24 key correlations, strongest first."""
     scored = []
     for mode in modes:
         for tonic in range(12):
@@ -551,27 +438,17 @@ def key_scores(chroma: Sequence[float], modes: Sequence[str] = ("major", "minor"
     scored.sort(key=lambda item: item[1], reverse=True)
     return scored
 
-
 def key_from_signature(sharps: int, mode: str = "major") -> Key:
-    """Convert a MusicXML key signature (fifths) to a :class:`Key`."""
     major_by_fifths = {
         0: 0, 1: 7, 2: 2, 3: 9, 4: 4, 5: 11, 6: 6, 7: 1,
         -1: 5, -2: 10, -3: 3, -4: 8, -5: 1, -6: 6, -7: 11,
     }
-    # Note: -5 is Db major, -6 Gb, -7 Cb; the table above is only used for
-    # display, and the ambiguous enharmonic spellings share a pitch class.
     tonic = major_by_fifths.get(int(sharps), 0)
     if mode == "minor":
         tonic = (tonic + 9) % 12
     return Key(tonic, mode)
 
-
-# #
-# Voicing helpers (used by the renderer and by tests)
-# #
-
 def chord_midi_notes(chord: Chord, octave: int = 4) -> list[int]:
-    """A close-position voicing rooted at ``octave`` (C4 = 60)."""
     base = 12 * (octave + 1) + chord.root
     notes = [base + interval for interval in chord.intervals]
     if chord.bass is not None and chord.bass != chord.root:
@@ -581,19 +458,11 @@ def chord_midi_notes(chord: Chord, octave: int = 4) -> list[int]:
         notes.insert(0, bass_note)
     return sorted(notes)
 
-
 def voice_leading_cost(previous: Sequence[int], current: Sequence[int]) -> float:
-    """Cost of moving from one voicing to another.
-
-    Lower is smoother: penalise total voice motion, large leaps and wide
-    spacing.  Used by the renderer's dynamic programme over inversions.
-    """
     if not previous or not current:
         return 0.0
     prev = sorted(previous)
     cur = sorted(current)
-    # Compare the nearest notes of each voicing, allowing a different note
-    # count (a seventh chord has one more voice than a triad).
     count = min(len(prev), len(cur))
     movement = sum(abs(a - b) for a, b in zip(prev[:count], cur[:count]))
     movement += 1.5 * abs(len(prev) - len(cur))
@@ -601,9 +470,7 @@ def voice_leading_cost(previous: Sequence[int], current: Sequence[int]) -> float
     low_penalty = max(0, 48 - cur[0]) * 0.6 + max(0, cur[-1] - 84) * 0.6
     return float(movement + 2.0 * spacing + low_penalty)
 
-
 def diatonic_function(chord: Chord, key: Key) -> str:
-    """Coarse harmonic function: tonic, subdominant or dominant."""
     triads = key.diatonic_triads()
     core = chord.core
     for i, triad in enumerate(triads):
@@ -615,7 +482,6 @@ def diatonic_function(chord: Chord, key: Key) -> str:
             if i in (4, 6):
                 return "dominant"
             return "mediant"
-    # Chromatic chords: use root motion relative to the tonic.
     if fifths_distance(key.tonic, core.root) in (1, -1):
         return "dominant"
     return "chromatic"

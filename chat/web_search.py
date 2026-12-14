@@ -1,24 +1,3 @@
-"""Web search for the assistant, with the source kept beside every fact.
-
-The default provider is DuckDuckGo's HTML endpoint: no account, no key, and the
-same privacy posture as the rest of the app, which runs on the visitor's
-machine. Tavily and Brave are used automatically when their keys are present,
-because a free HTML endpoint can rate-limit an enthusiastic user. If the HTML
-endpoint serves a bot challenge, the instant-answer JSON API and Wikipedia are
-tried in turn. They are narrower than a full web index, but they are real
-sources, and a narrower answer that names its source is better than a silent
-zero or an invented one.
-
-Only result titles, URLs and snippets are used. The result pages themselves are
-never fetched: that would turn a search box into an uncontrolled request for
-arbitrary URLs, and a snippet chosen by the search engine is enough to ground a
-short answer. Results are cached in memory so asking the same question twice
-does not hit the network twice.
-
-Everything here fails soft. A search that times out or returns a block page is
-an empty list, and the caller tells the model the search found nothing rather
-than pretending it did.
-"""
 from __future__ import annotations
 
 import html
@@ -37,14 +16,12 @@ _UA = (
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 ArcherAssistant/1.0"
 )
 
-# Requests for a search, as opposed to a question that happens to mention one.
 _EXPLICIT = re.compile(
     r"^\s*(?:please\s+)?(?:search(?:\s+the\s+web)?|web\s*search|look\s+up|"
     r"google|browse)\s+(?:for\s+)?(.+?)\s*[?.!]*$",
     re.IGNORECASE | re.DOTALL,
 )
 
-# A question whose answer changes, so a stale model memory is not good enough.
 _FRESH = re.compile(
     r"\b(?:today|tonight|yesterday|latest|newest|current|currently|recent|"
     r"recently|news|headline|price|cost|weather|forecast|stock|score|"
@@ -60,14 +37,11 @@ class SearchResult:
     url: str
     snippet: str
 
-
 _TAG = re.compile(r"<[^>]+>")
 
 
 def _strip_html(text: str) -> str:
-    """Search APIs return highlighted snippets as HTML. Keep the words."""
     return " ".join(html.unescape(_TAG.sub(" ", text)).split())
-
 
 def _dedupe(rows: list[SearchResult], limit: int) -> list[SearchResult]:
     seen: set[str] = set()
@@ -81,7 +55,6 @@ def _dedupe(rows: list[SearchResult], limit: int) -> list[SearchResult]:
             break
     return out
 
-
 def _clean_url(href: str) -> str:
     href = (href or "").strip()
     if href.startswith("//"):
@@ -93,10 +66,7 @@ def _clean_url(href: str) -> str:
             href = target[0]
     return href if href.startswith(("http://", "https://")) else ""
 
-
 class _DuckParser(HTMLParser):
-    """Read DuckDuckGo's HTML results without a scraping dependency."""
-
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.results: list[SearchResult] = []
@@ -154,13 +124,12 @@ class _DuckParser(HTMLParser):
         self._flush_title()
         self._flush_snippet()
 
-
 def _parse_duck(html: str) -> list[SearchResult]:
     parser = _DuckParser()
     try:
         parser.feed(html)
         parser.close()
-    except Exception:  # noqa: BLE001 - malformed HTML is an empty result
+    except Exception:  # noqa: BLE001
         pass
     seen: set[str] = set()
     out: list[SearchResult] = []
@@ -171,10 +140,7 @@ def _parse_duck(html: str) -> list[SearchResult]:
         out.append(result)
     return out
 
-
 class WebSearch:
-    """Search with a small cache, so repeats and retries do not hit the network."""
-
     def __init__(self, cache_seconds: float = 600.0, provider: str | None = None):
         self.cache_seconds = float(cache_seconds)
         self.provider = (provider or os.environ.get("ARCHER_SEARCH_PROVIDER")
@@ -210,21 +176,17 @@ class WebSearch:
                     continue
                 try:
                     found = finder(query, max_results, timeout)
-                except Exception as exc:  # noqa: BLE001 - a bad key must not kill search
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(f"[web] {name} failed: {exc}")
                     continue
                 if found:
                     return found
-            # Each keyless source gets its own try: a blocked HTML endpoint
-            # must not stop the JSON API or Wikipedia from answering. Results
-            # are combined, because an abstract and a few encyclopedia entries
-            # are a better answer together than whichever came first.
             keyless: list[SearchResult] = []
             for finder in (self._duckduckgo, self._duckduckgo_instant,
                            self._wikipedia):
                 try:
                     found = finder(query, max_results, timeout)
-                except Exception as exc:  # noqa: BLE001 - try the next source
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(f"[web] {finder.__name__} failed: {exc}")
                     continue
                 if found:
@@ -235,7 +197,7 @@ class WebSearch:
                 return _dedupe(keyless, max_results)
         except requests.exceptions.RequestException as exc:
             logger.warning(f"[web] search failed: {exc}")
-        except Exception as exc:  # noqa: BLE001 - a search must never break chat
+        except Exception as exc:  # noqa: BLE001
             logger.warning(f"[web] search failed: {exc}")
         return []
 
@@ -250,8 +212,6 @@ class WebSearch:
         response.raise_for_status()
         results = _parse_duck(response.text)
         if not results:
-            # The lite endpoint is a different markup and often survives when
-            # the main one serves a challenge page.
             response = requests.get(
                 "https://lite.duckduckgo.com/lite/",
                 params={"q": query},
@@ -264,13 +224,6 @@ class WebSearch:
 
     def _duckduckgo_instant(self, query: str, max_results: int,
                             timeout: float) -> list[SearchResult]:
-        """DuckDuckGo's JSON answer API, which still answers when HTML is blocked.
-
-        It is an encyclopedia and a disambiguation service rather than a web
-        index: an abstract, a few instant results, and related topics. That is
-        enough to ground a definition or a name, and every item carries the URL
-        it came from.
-        """
         response = requests.get(
             "https://api.duckduckgo.com/",
             params={"q": query, "format": "json", "no_html": 1,
@@ -319,7 +272,6 @@ class WebSearch:
 
     def _wikipedia(self, query: str, max_results: int,
                    timeout: float) -> list[SearchResult]:
-        """Wikipedia's search API: a keyless, attributable last resort."""
         response = requests.get(
             "https://en.wikipedia.org/w/api.php",
             params={
@@ -351,12 +303,6 @@ class WebSearch:
 
     def _exa(self, query: str, max_results: int,
              timeout: float) -> list[SearchResult]:
-        """Exa's REST search, used when EXA_API_KEY is set.
-
-        Semantic ranking is a better fit than a keyword SERP for a question
-        written as a sentence, and its free tier is enough for a personal
-        assistant. No SDK is needed: this is one POST.
-        """
         response = requests.post(
             "https://api.exa.ai/search",
             headers={
@@ -429,14 +375,7 @@ class WebSearch:
             if row.get("url")
         ]
 
-
 def query_for(message: str, has_notes: bool = False, mode: str = "auto") -> str | None:
-    """The text to search for, or None when this message does not need the web.
-
-    ``mode`` is ``off``, ``auto`` or ``always``. In auto, an explicit request
-    always searches, a question about something that changes searches, and a
-    question already answered by the song notes does not.
-    """
     mode = (mode or "auto").lower()
     if mode == "off":
         return None
@@ -454,7 +393,6 @@ def query_for(message: str, has_notes: bool = False, mode: str = "auto") -> str 
         return text
     return None
 
-
 def format_results(results: list[SearchResult]) -> str:
     lines: list[str] = []
     for index, result in enumerate(results, 1):
@@ -462,7 +400,6 @@ def format_results(results: list[SearchResult]) -> str:
         if result.snippet:
             lines.append(f"   {result.snippet}")
     return "\n".join(lines)
-
 
 def sources(results: list[SearchResult]) -> list[str]:
     return [result.url for result in results if result.url]

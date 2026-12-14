@@ -18,7 +18,6 @@ def count_cree_word_frequencies(corpus_path: Path) -> Counter:
             counts.update(row["cree"].strip().lower().split())
     return counts
 
-
 def train_morfessor(corpus_path: Path, model_path: str = MODEL_PATH) -> morfessor.BaselineModel:
     counts = count_cree_word_frequencies(corpus_path)
     logger.info(f"Training Morfessor on {len(counts)} distinct Cree word forms "
@@ -41,7 +40,6 @@ def train_morfessor(corpus_path: Path, model_path: str = MODEL_PATH) -> morfesso
     Path(tmp_path).unlink(missing_ok=True)
     return model
 
-
 _model_cache: Optional[morfessor.BaselineModel] = None
 
 
@@ -52,7 +50,6 @@ def get_model(model_path: str = MODEL_PATH) -> morfessor.BaselineModel:
         _model_cache = io.read_binary_model_file(model_path)
     return _model_cache
 
-
 def segment_cree_text(text: str, model: Optional[morfessor.BaselineModel] = None) -> str:
     model = model or get_model()
     morphs = []
@@ -60,7 +57,6 @@ def segment_cree_text(text: str, model: Optional[morfessor.BaselineModel] = None
         segmented, _ = model.viterbi_segment(word)
         morphs.extend(segmented)
     return " ".join(morphs)
-
 
 if __name__ == "__main__":
     import argparse

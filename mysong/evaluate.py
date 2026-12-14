@@ -1,33 +1,3 @@
-"""Objective evaluation on held-out lead sheets.
-
-Melody harmonization has no single correct answer, so accuracy against the
-corpus's chord symbols is a lower bound on musical quality, not a verdict.
-It is still the only accurate way to compare models without a listening panel,
-and it catches regressions.
-
-Metrics
--------
-root / core / full
-    Frame-weighted accuracy at quarter-beat resolution.  ``core`` requires the
-    root and one of the five MySong triads; ``full`` also requires the exact
-    extension (7th, 6th, ...).
-key
-    Exact key and mode, and tonic-only accuracy, against the corpus label.
-
-Baselines
----------
-``fixed_bar``
-    MySong's model: one chord per bar, Viterbi, same classifier and transition
-    matrix.  This isolates the effect of flexible harmonic rhythm.
-``generative``
-    The classifier replaced by the paper's ``P(note | chord)`` dot product,
-    with everything else identical.  This isolates the discriminative
-    observation model.
-``template``
-    Per bar, the diatonic triad whose tones best match the melody (cosine).
-    A simple, key-aware baseline with no sequence model.
-"""
-
 from __future__ import annotations
 
 import json
@@ -45,12 +15,6 @@ from mysong.theory import Chord, core_index
 
 
 def chord_change_f1(song: Song, harmony: Harmonization, *, tolerance: float = 0.5) -> dict:
-    """Precision/recall of chord-change positions, one-to-one within tolerance.
-
-    Frame accuracy rewards holding a safe chord; this catches a model that
-    never changes harmony at all (or changes on every beat), which is exactly
-    the failure mode a frame-weighted score hides.
-    """
     reference = [span.onset for span in song.chords[1:]]
     predicted = [segment.start_beat for segment in harmony.segments[1:]]
     used: set[int] = set()
@@ -68,9 +32,7 @@ def chord_change_f1(song: Song, harmony: Harmonization, *, tolerance: float = 0.
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     return {"precision": precision, "recall": recall, "f1": f1}
 
-
 def chord_accuracy(song: Song, harmony: Harmonization, *, resolution: float = 0.25) -> dict:
-    """Frame-weighted accuracy of a predicted chord sequence."""
     total = root = core = full = 0.0
     for span in song.chords:
         if span.duration <= 0:
@@ -90,7 +52,6 @@ def chord_accuracy(song: Song, harmony: Harmonization, *, resolution: float = 0.
     if total <= 0:
         return {"root": 0.0, "core": 0.0, "full": 0.0, "beats": 0.0}
     return {"root": root / total, "core": core / total, "full": full / total, "beats": total}
-
 
 @dataclass
 class EvalRow:
@@ -119,7 +80,6 @@ class EvalRow:
             "change_f1": round(self.change_f1, 4),
         }
 
-
 def _predictions_accuracy(song: Song, predictions: Sequence[tuple[float, float, Chord]]) -> dict:
     total = root = core = 0.0
     for span in song.chords:
@@ -143,9 +103,7 @@ def _predictions_accuracy(song: Song, predictions: Sequence[tuple[float, float, 
         "beats": total,
     }
 
-
 def template_baseline(song: Song) -> list[tuple[float, float, Chord]]:
-    """Per-bar diatonic triad by chroma cosine, using the reference key."""
     melody = Melody.from_notes(song.notes, beats_per_bar=song.beats_per_bar)
     triads = song.key.diatonic_triads()
     bars = int(np.ceil(melody.total_beats / song.beats_per_bar))
@@ -166,7 +124,6 @@ def template_baseline(song: Song) -> list[tuple[float, float, Chord]]:
         predictions.append((start, end, best[1]))
     return predictions
 
-
 def evaluate(
     model: MySongModel,
     songs: Sequence[Song],
@@ -176,7 +133,6 @@ def evaluate(
     include_baselines: bool = True,
     limit: int = 0,
 ) -> dict:
-    """Evaluate one model configuration on a list of songs."""
     style = style or Style()
     harmonizer = Harmonizer(model)
     if limit:
@@ -250,7 +206,6 @@ def evaluate(
         result["template"] = summarise(template_rows)
     return result
 
-
 def evaluate_generative(
     model: MySongModel,
     songs: Sequence[Song],
@@ -258,7 +213,6 @@ def evaluate_generative(
     style: Style | None = None,
     limit: int = 0,
 ) -> dict:
-    """The paper's generative observation, with everything else unchanged."""
     saved_classifier = model.classifier
     saved_tagger = getattr(model, "tagger", None)
     model.classifier = None
@@ -269,7 +223,6 @@ def evaluate_generative(
     finally:
         model.classifier = saved_classifier
         model.tagger = saved_tagger
-
 
 def evaluate_corpus(
     model: MySongModel,
@@ -294,7 +247,6 @@ def evaluate_corpus(
         report["generative"] = evaluate_generative(model, items, limit=limit)
     return report
 
-
 def format_report(report: dict) -> str:
     lines = []
     split = report.get("split", "")
@@ -318,7 +270,6 @@ def format_report(report: dict) -> str:
                 )
     return "\n".join(lines)
 
-
 def main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
@@ -341,7 +292,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(format_report(report))
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,23 +1,3 @@
-"""What a single nêhiyawêwin word means, from the project's own dictionaries.
-
-Asking a 7B model what a Cree word means is asking it to guess. It answers with
-the same confidence either way, so a wrong gloss ("tânisi means how many") is
-indistinguishable from a right one by the reader. These are the two glossed word
-lists already in the repository, and a lookup in them is the only thing here
-that is allowed to state a meaning.
-
-  * ``data/processed/watkins_dictionary_pairs.jsonl`` - Watkins' 1865 dictionary
-    as word/English pairs, the widest single-word source in the project.
-  * ``data/processed/parallel_cr_en.jsonl`` - the aligned sentence pairs; only
-    the entries whose Cree side is a single word are usable as a gloss, and the
-    ones carrying frequency digits are dropped because they are corpus noise
-    (``"tânisi 31 tânispîhk 2"`` is not a gloss).
-
-A word that is not in either list gets no gloss. The caller says so plainly
-rather than letting the model fill the gap: an assistant speaking about a living
-artist's language does not get to invent a meaning.
-"""
-
 from __future__ import annotations
 
 import json
@@ -38,12 +18,8 @@ _SOURCES = (
 _WORD_CHARS = re.compile(r"^[a-zâêîôûāēīōū'’\u1400-\u167F\u18B0-\u18FF-]+$")
 _DIGIT = re.compile(r"\d")
 _SPACE_BEFORE_PUNCT = re.compile(r"\s+([,.;:?!])")
-# Watkins puts a qualifier in front of the headword and inside the gloss:
-# "(black) muskwa" is the word muskwa, glossed "black bear".
 _QUALIFIER = re.compile(r"^\s*\(([^)]*)\)\s*")
 
-# A gloss is a word or a short phrase. Anything longer is a sentence from the
-# parallel corpus that happened to have a one-word Cree side.
 _MAX_GLOSS_WORDS = 6
 _MAX_GLOSS_CHARS = 48
 
@@ -55,18 +31,9 @@ _folded: dict[str, str | None] | None = None
 def _norm(word: str) -> str:
     return unicodedata.normalize("NFC", str(word)).strip().strip("\"'“”‘’.,!?;:").lower()
 
-
 def _fold(word: str) -> str:
-    """The word without its long-vowel marks, for a lookup that misses.
-
-    People type tânisi without the circumflex. The marks are orthography, not a
-    different word, so a second index keyed without them finds it. Where two
-    dictionary headwords fold onto the same spelling the mapping is dropped
-    rather than guessed at.
-    """
     text = unicodedata.normalize("NFD", _norm(word))
     return "".join(ch for ch in text if not unicodedata.combining(ch)).replace("’", "'")
-
 
 def _folded_index() -> dict[str, str | None]:
     global _folded
@@ -77,7 +44,6 @@ def _folded_index() -> dict[str, str | None]:
             folded[f] = key if folded.get(f, key) == key else None
         _folded = folded
     return _folded
-
 
 def _usable(cree: str, english: str) -> tuple[str, str] | None:
     c, e = cree.strip(), english.strip()
@@ -93,9 +59,7 @@ def _usable(cree: str, english: str) -> tuple[str, str] | None:
         return None
     if e.lower() == c.lower():
         return None
-    # the parallel corpus keeps the spacing of its source ("hello , how are you ?")
     return _norm(c), _SPACE_BEFORE_PUNCT.sub(r"\1", " ".join(e.split()))
-
 
 def _load() -> dict[str, Counter]:
     global _index, _where
@@ -125,13 +89,7 @@ def _load() -> dict[str, Counter]:
     _index = index
     return index
 
-
 def gloss_of(word: str) -> tuple[str, str | None] | None:
-    """The most common English gloss for one word, and where it came from.
-
-    Returns None when the word is not in either list. Nothing is guessed and
-    nothing is generated: an empty answer is the honest one.
-    """
     key = _norm(word)
     if not key:
         return None
@@ -144,10 +102,6 @@ def gloss_of(word: str) -> tuple[str, str | None] | None:
         return None
     return entry.most_common(1)[0][0], _where.get(key)
 
-
-# ------------------------------------------------------------- the question
-# The shapes the panel actually receives. "What does maskwa mean?" is a gloss
-# question; "explain Horse" is not, and neither is a request to translate.
 _WHAT_MEANS = re.compile(
     r"\bwhat\s+(?:does|do)\s+(?:the\s+)?(?:cree\s+)?(?:word\s+)?"
     r"(?P<word>[^\s,?]+(?:\s+[^\s,?]+)?)\s+mean\b",
@@ -164,14 +118,12 @@ _EXPLAIN_WORD = re.compile(
 
 
 def asked_word(message: str) -> str | None:
-    """The word a message is asking the meaning of, if it is asking about one."""
     text = unicodedata.normalize("NFC", str(message)).strip()
     for pattern in (_WHAT_MEANS, _MEANING_OF, _EXPLAIN_WORD):
         match = pattern.search(text)
         if not match:
             continue
         word = match.group("word").strip().strip("\"'“”‘’.,!?;:")
-        # "what does this mean" and "what does that word mean" carry no word
         if not word or word.lower() in {"this", "that", "it", "word", "one"}:
             return None
         return word
