@@ -1,0 +1,260 @@
+name: Desktop installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      models_url:
+        description: "Optional https URL of a models archive (.tar.zst with data/ and assets/)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            label: Linux (AppImage)
+            artifact: linux
+            deb: false
+          - os: ubuntu-22.04
+            label: Linux (.deb package)
+            artifact: linux-deb
+            deb: true
+          - os: macos-14
+            label: macOS (arm64)
+            artifact: mac-arm64
+            deb: false
+          - os: windows-2022
+            label: Windows
+            artifact: windows
+            deb: false
+
+    env:
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+
+    steps:
+      - name: Make room for a 32 GB tree and a 22 GB installer
+        if: runner.os != 'macOS'
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 8192
+          swap-size-mb: 0
+          remove-dotnet: true
+          remove-android: true
+          remove-haskell: true
+          remove-codeql: true
+          remove-docker-images: true
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: ${{ runner.os }}-electron-${{ hashFiles('desktop/package-lock.json') }}
+
+      - name: Stage the models
+        shell: bash
+        env:
+          MODELS_URL: ${{ github.event.inputs.models_url != '' && github.event.inputs.models_url || vars.MODELS_ARCHIVE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -n "${MODELS_URL:-}" ]; then
+            echo "Downloading the models archive."
+            curl -L --fail --retry 3 -o models.tar.zst "$MODELS_URL"
+            tar --use-compress-program=unzstd -xf models.tar.zst
+            rm -f models.tar.zst
+          else
+            echo "::notice::No models archive set. Downloading the public models only."
+            python -m pip install --quiet requests tqdm
+            python scripts/downloads/download_whisper_model.py || true
+            python scripts/downloads/download_vosk_model.py || true
+            python scripts/downloads/download_sentiment_model.py || true
+            python scripts/downloads/download_rvc_core_models.py || true
+            python scripts/downloads/download_cree_model.py || true
+          fi
+          du -sh data assets 2>/dev/null || true
+
+      - name: Install the Electron build tools
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+      - name: Stage the application (runtime, code, models)
+        run: python desktop/scripts/build_app.py
+
+      - name: Fail if the staged tree is missing a model the app opens
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=desktop/build/app-tree
+          for required in \
+            "$tree/server.py" \
+            "$tree/frontend/index.html" \
+            "$tree/config/config.yaml" \
+            "$tree/runtime/python" \
+            "$tree/data/models/spm.model" \
+            "$tree/data/models/transformer_mt.pt"; do
+            if [ ! -e "$required" ]; then
+              echo "::error::missing from the staged tree: $required"
+              exit 1
+            fi
+          done
+          echo "staged tree: $(du -sh "$tree" | cut -f1)"
+
+      - name: Build the installer
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.deb }}" = "true" ]; then
+            npx electron-builder --linux dir --config electron-builder.yml --publish never
+            rm -rf build/app-tree
+            bash scripts/build_deb.sh
+          else
+            case "${{ runner.os }}" in
+              Linux)
+                npx electron-builder --linux dir --config electron-builder.yml --publish never
+                rm -rf build/app-tree
+                npx electron-builder --linux AppImage --prepackaged dist/linux-unpacked \
+                    --config electron-builder.yml --publish never
+                ;;
+              macOS)   npx electron-builder --mac --config electron-builder.yml --publish never ;;
+              Windows) npx electron-builder --win --config electron-builder.yml --publish never ;;
+            esac
+          fi
+
+      - name: List what was built
+        shell: bash
+        run: ls -lh desktop/dist || true
+
+      - name: Split the installers into parts a release accepts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p desktop/dist-parts
+          shopt -s nullglob
+          for file in desktop/dist/*.AppImage desktop/dist/*.dmg desktop/dist/*.exe desktop/dist/*.deb; do
+            name="$(basename "$file")"
+            size=$(stat -c%s "$file" 2>/dev/null || stat -f%z "$file")
+            if [ "$size" -le 1990000000 ]; then
+              cp "$file" "desktop/dist-parts/$name"
+            else
+              split -b 1900m -d -a 2 "$file" "desktop/dist-parts/$name.part"
+            fi
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$file" | sed "s| .*/| |" >> "desktop/dist-parts/${{ matrix.artifact }}-SHA256.txt"
+            else
+              shasum -a 256 "$file" | sed "s| .*/| |" >> "desktop/dist-parts/${{ matrix.artifact }}-SHA256.txt"
+            fi
+          done
+          ls -lh desktop/dist-parts | head -30
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archer-robot-${{ matrix.artifact }}
+          path: desktop/dist-parts/*
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
+
+  publish:
+    name: Publish the download page
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: parts
+
+      - name: Fetch the .deb parts too, when they were built
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: archer-robot-linux-deb
+          path: parts
+
+      - name: Put the parts where the release can find them
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find parts -type f -exec cp {} release/ \;
+          (cd release && cat *-SHA256.txt > SHA256SUMS.txt && rm -f *-SHA256.txt) || true
+          ls -lh release | head -60
+          du -sh release
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Archer Robot ${{ github.ref_name }}
+          draft: false
+          fail_on_unmatched_files: false
+          body: |
+            ## Downloads
+
+            Pick the file for your computer. Each one is the whole studio:
+            the models, the Python runtime and the interface travel inside it.
+
+            | Your computer | File | Size |
+            |---|---|---|
+            | Windows 10 or 11, 64-bit | `Archer Robot Setup 1.0.0.exe` | about 22 GB |
+            | macOS, Apple silicon or Intel | `Archer Robot-1.0.0.dmg` | about 22 GB |
+            | Linux (Ubuntu, Fedora, Mint) | `Archer Robot-1.0.0.AppImage` | about 22 GB |
+            | Linux, installed | `archer-robot_1.0.0_amd64.deb` | about 22 GB |
+
+            ### GitHub cannot hold a file this big
+
+            A release asset may not be larger than 2 GB, so each file above is
+            published as numbered parts (`...part00`, `...part01`, ...).
+
+            Download every part of the file you want, put them in one folder,
+            and join them once:
+
+            ```bash
+            cat "Archer Robot-1.0.0.AppImage.part"* > "Archer Robot-1.0.0.AppImage"
+            chmod +x "Archer Robot-1.0.0.AppImage"
+            ./"Archer Robot-1.0.0.AppImage"
+            ```
+
+            On Windows, join the parts and then run the `.exe`. On macOS, join
+            the parts and open the `.dmg`.
+
+            `SHA256SUMS.txt` has the checksum of each joined file, so a
+            download can be checked:
+
+            ```bash
+            sha256sum "Archer Robot-1.0.0.AppImage"
+            ```
+
+            ### What a user will meet on first open
+
+            The files are not code-signed. Windows shows SmartScreen until the
+            publisher is known; macOS asks for right-click → Open once. The
+            password on the website is not asked in the app.
+          files: release/*

@@ -1,0 +1,24 @@
+{
+  "name": "archer-robot",
+  "productName": "Archer Robot",
+  "version": "1.0.0",
+  "description": "Archer Robot vocal collaboration studio, as a desktop app. The same FastAPI backend and the same frontend, in one window.",
+  "main": "main.js",
+  "desktopName": "archer-robot.desktop",
+  "author": "haaaarsh4 <harshupadhyay2004@gmail.com>",
+  "homepage": "https://apxo.net",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:dev": "ARCHER_DEV=1 electron .",
+    "stage": "python3 scripts/build_app.py",
+    "dist:linux": "electron-builder --linux --config electron-builder.yml",
+    "dist:mac": "electron-builder --mac --config electron-builder.yml",
+    "dist:win": "electron-builder --win --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  }
+}

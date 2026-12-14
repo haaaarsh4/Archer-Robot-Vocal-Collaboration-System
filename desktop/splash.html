@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Archer Robot</title>
+<style>
+@font-face {
+    font-family: 'Mr De Haviland';
+    src: url(assets/fonts/mr-de-haviland-normal-400-latin.woff2) format('woff2');
+    font-display: block;
+  }
+  @font-face {
+    font-family: 'Space Mono';
+    src: url(assets/fonts/space-mono-normal-400-latin.woff2) format('woff2');
+    font-display: block;
+  }
+  @font-face {
+    font-family: 'Inter Tight';
+    src: url(assets/fonts/inter-tight-normal-200-latin.woff2) format('woff2');
+    font-weight: 200 800;
+    font-display: swap;
+  }
+
+  :root {
+    --paper:   #e7e5df;
+    --ink:     #1b1917;
+    --ink-2:   #565049;
+    --ink-3:   #8b8479;
+    --line:    rgba(27, 25, 23, 0.14);
+    --line-2:  rgba(27, 25, 23, 0.075);
+    --ochre:   #ad4a2a;
+    --ease:        cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-stage:  cubic-bezier(0.16, 1, 0.3, 1);
+    --sig:  'Mr De Haviland', cursive;
+    --mono: 'Space Mono', ui-monospace, monospace;
+    --sans: 'Inter Tight', system-ui, -apple-system, sans-serif;
+  }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-app-region: drag;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .stage {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0 40px;
+    text-align: center;
+  }
+
+  .sig {
+    font-family: var(--sig);
+    font-size: 66px;
+    line-height: 1;
+    font-weight: 400;
+    letter-spacing: 0;
+    color: var(--ink);
+    margin: 0;
+  }
+  .sub {
+    font-family: var(--mono);
+    font-size: 8.5px;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    margin: 13px 0 0;
+    white-space: nowrap;
+  }
+  .rule {
+    display: block;
+    width: 46px;
+    height: 1px;
+    background: var(--line);
+    margin: 26px auto 24px;
+  }
+
+  .status {
+    font-size: 13px;
+    line-height: 1.6;
+    letter-spacing: -0.004em;
+    color: var(--ink-2);
+    margin: 0;
+    min-height: 21px;
+  }
+
+  .track {
+    position: relative;
+    width: 240px;
+    height: 1px;
+    margin: 22px 0 0;
+    background: var(--line-2);
+    overflow: hidden;
+  }
+  .track i {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 34%;
+    background: var(--ochre);
+    animation: thread 2.4s var(--ease) infinite;
+  }
+  @keyframes thread {
+    0%   { transform: translateX(-110%); }
+    100% { transform: translateX(320%); }
+  }
+
+  .foot {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 26px;
+    text-align: center;
+    font-family: var(--mono);
+    font-size: 8px;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+
+  .sig, .sub, .rule, .status, .track, .foot {
+    opacity: 0;
+    transform: translateY(10px);
+    animation: rise 0.7s var(--ease-stage) forwards;
+  }
+  .sig    { animation-delay: 0.05s; }
+  .sub    { animation-delay: 0.13s; }
+  .rule   { animation-delay: 0.21s; }
+  .status { animation-delay: 0.29s; }
+  .track  { animation-delay: 0.37s; }
+  .foot   { animation-delay: 0.45s; }
+  @keyframes rise {
+    to { opacity: 1; transform: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <h1 class="sig">Archer Pechawis</h1>
+    <p class="sub">Vocal collaboration system</p>
+    <span class="rule" aria-hidden="true"></span>
+    <p class="status" id="status">Starting the neural voice engine…</p>
+    <div class="track" aria-hidden="true"><i></i></div>
+  </div>
+  <p class="foot">Everything runs on this machine</p>
+  <script>
+if (window.archerDesktop && window.archerDesktop.onSplashStatus) {
+      window.archerDesktop.onSplashStatus((text) => {
+        document.getElementById('status').textContent = text;
+      });
+    }
+</script>
+</body>
+</html>

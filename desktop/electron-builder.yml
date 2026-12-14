@@ -1,0 +1,62 @@
+appId: ca.archerrobot.studio
+productName: Archer Robot
+copyright: Archer Robot
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - main.js
+  - preload.js
+  - splash.html
+  - package.json
+  - assets/**
+
+extraResources:
+  - from: build/app-tree
+    to: app-tree
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/.DS_Store"
+
+asar: true
+
+linux:
+  syncDesktopName: true
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: dir
+  category: AudioVideo
+  icon: build/icon.png
+  synopsis: Cree singing studio with a robot harmony voice
+  desktop:
+    entry:
+      Name: Archer Robot
+      Comment: Sing in Cree, the robot answers
+      Categories: AudioVideo;Audio;Music;
+
+mac:
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+  category: public.app-category.music
+  icon: build/icon.png
+  darkModeSupport: true
+  extendInfo:
+    NSMicrophoneUsageDescription: Archer Robot listens to your microphone so it can sing along with you. Audio stays on this computer.
+    NSHighResolutionCapable: true
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Archer Robot
